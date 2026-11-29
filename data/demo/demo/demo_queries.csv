@@ -1,0 +1,13 @@
+input_type,search_input,expected_property_ids,why
+address,"C-118, Rohini Sector 9",PROP-0001,Baseline happy path
+owner_name,Rajesh Kumar Sharma,PROP-0002,Must also find the CERSAI loan filed as RAJESH KR SARMA
+khasra,Bawana 45//12,PROP-0003,Rural search by village and khasra
+company,Tarang Textiles,PROP-0004,Search by company name or CIN
+company,Neelgiri Logistics,PROP-0005,Shows conflicting loan amounts
+address,D-37 Lajpat Nagar 2,PROP-0006,Tests 'II' vs '2' normalisation
+address,Plot 9 Karol Bagh,PROP-0007,Shows two active charges
+registration_no,2024/SR-XI/1/001280,PROP-0008,Search by DORIS registration number
+khasra,Mundka 23//4,PROP-0009,Unauthorised-colony pattern
+owner_name,Ritu Malhotra,PROP-0010,Joint ownership with shares
+owner_name,Sunil Kumar Yadav,PROP-0011;PROP-0012,"Must return two separate people, each with their own loan"
+owner_name,Deepak Chaudhary,PROP-0013,Loan should appear as 'needs review'

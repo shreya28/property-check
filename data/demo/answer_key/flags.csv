@@ -1,0 +1,11 @@
+property_id,flag_type,severity,detail
+PROP-0003,owner_mismatch,high,Deed 2023/SR-VI/1/001088 transferred to Gurpreet Singh Bedi; DLRC still records Suresh Dahiya
+PROP-0005,charge_amount_mismatch,medium,"CHG-0003: CERSAI Rs 1,20,00,000 vs MCA21 Rs 1,02,00,000"
+PROP-0007,multiple_active_charges,medium,"2 active charges: CHG-0005 (Kestrel Bank), CHG-0006 (Peacock Capital)"
+PROP-0008,sale_with_active_charge,high,Manoj Verma transferred the property by 2024/SR-XI/1/001280 on 2024-09-23 while CHG-0007 (Banyan Housing Finance) was unsatisfied
+PROP-0009,partial_khasra_sale,high,Plot sold out of khasra by deed 2022/SR-XI/1/001311; DLRC still records Rakesh Rana for the whole khasra
+PROP-0041,multiple_active_charges,medium,"2 active charges: CHG-0023 (Lotus Co-operative Bank), CHG-0024 (Sapphire Bank)"
+PROP-0071,owner_mismatch,high,"Deed 2013/SR-VI/1/002484 transferred to Javed Khan; DLRC still records Deepak Chand Bhatia, Suresh Kumar Bhatia"
+PROP-0108,charge_only_in_mca21,info,CHG-0062 is filed with MCA21 but not CERSAI
+PROP-0111,partial_khasra_sale,high,Plot sold out of khasra by deed 2018/SR-X/1/003273; DLRC still records Vikram Kumar Saini for the whole khasra
+PROP-0141,owner_mismatch,high,Deed 2016/SR-VI/1/003714 transferred to Joseph Mathew; DLRC still records Gurpreet Singh Sethi

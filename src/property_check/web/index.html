@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Property Check</title>
+  <meta name="description" content="One search across Delhi land ownership and loan registries.">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#search" aria-label="Property Check home">
+        <span class="brand-mark" aria-hidden="true">PC</span>
+        <span class="brand-text">Property Check <span class="brand-sub">Delhi</span></span>
+      </a>
+      <nav class="tabs" aria-label="Sections" id="tabs" hidden>
+        <a href="#search" data-tab="search">Search</a>
+        <a href="#review" data-tab="review" hidden>Review queue <span class="count" id="review-count" hidden></span></a>
+        <a href="#audit" data-tab="audit" hidden>Audit log</a>
+      </nav>
+      <div class="userbox" id="userbox" hidden>
+        <span class="user-name" id="user-name"></span>
+        <span class="badge" id="user-role"></span>
+        <button class="btn btn-small" type="button" id="logout">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="notice" role="note">
+    <div class="wrap">
+      <strong>Demo data.</strong> Records in this environment are synthetic. Results cover four registries only:
+      DORIS, DLRC, CERSAI and MCA21.
+    </div>
+  </div>
+
+  <main id="main" class="wrap">
+    <!-- Sign in -->
+    <section id="view-login" class="view" hidden aria-labelledby="login-title">
+      <form id="login-form" class="search-card login-card" novalidate>
+        <h1 id="login-title">Sign in</h1>
+        <p class="lede">Use the account your organisation gave you. Every search is logged with your name and purpose.</p>
+        <div class="field">
+          <label for="email" class="label">Email</label>
+          <input id="email" class="input-lg" type="email" autocomplete="username" required maxlength="254">
+        </div>
+        <div class="field">
+          <label for="password" class="label">Password</label>
+          <input id="password" class="input-lg" type="password" autocomplete="current-password" required maxlength="1024">
+        </div>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary" id="login-btn">Sign in</button>
+      </form>
+    </section>
+
+    <!-- Search -->
+    <section id="view-search" class="view" hidden aria-labelledby="search-title">
+      <form id="search-form" class="search-card" novalidate>
+        <h1 id="search-title">Check a property</h1>
+        <p class="lede">Enter one detail. We search ownership and loan records together and return a single report.</p>
+
+        <label for="q" class="label">Address, owner, khasra, registration number or CIN</label>
+        <div class="search-row">
+          <input id="q" name="q" type="search" autocomplete="off" maxlength="120" required
+                 placeholder="e.g. B-214 Dwarka Sector 12" aria-describedby="q-hint">
+          <button type="submit" class="btn btn-primary" id="search-btn">Search</button>
+        </div>
+        <p id="q-hint" class="hint" aria-live="polite">&nbsp;</p>
+
+        <div class="field purpose-field">
+          <label for="purpose" class="label">Purpose <span class="req">(required, logged)</span></label>
+          <select id="purpose" required>
+            <option value="">Choose a purpose</option>
+          </select>
+        </div>
+        <p id="form-error" class="form-error" role="alert" hidden></p>
+
+        <div class="examples" id="examples-wrap" hidden>
+          <span class="label">Try a demo case</span>
+          <div id="examples" class="chips"></div>
+        </div>
+      </form>
+
+      <div id="results" aria-live="polite"></div>
+    </section>
+
+    <!-- Review queue -->
+    <section id="view-review" class="view" hidden aria-labelledby="review-title">
+      <div class="view-head">
+        <h1 id="review-title">Review queue</h1>
+        <p class="lede">Records the engine would not link automatically. A government official confirms or rejects
+          each one before it reaches a report. Every decision is logged and can be undone.</p>
+      </div>
+      <p id="review-status" class="status-msg" role="status" aria-live="polite" hidden></p>
+      <div id="review-list"></div>
+    </section>
+
+    <!-- Audit log -->
+    <section id="view-audit" class="view" hidden aria-labelledby="audit-title">
+      <div class="view-head">
+        <h1 id="audit-title">Audit log</h1>
+        <p class="lede">Every sign-in, search, report view and review decision, with who did it and why. The
+          database rejects any edit or deletion of these entries. Visible to administrators only.</p>
+      </div>
+      <div id="audit-list"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">Property Check. Not affiliated with any government department.</div>
+  </footer>
+</body>
+</html>

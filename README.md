@@ -1,0 +1,86 @@
+# Property Check
+
+One search across Delhi's land ownership records (DORIS, DLRC) and loan registries
+(CERSAI, MCA21). Enter an address, owner, khasra, registration number or CIN and get
+one report: who owns the property, its title history, every registered loan, and
+warnings where the registries disagree.
+
+**Status: milestone 1 (core platform) on synthetic demo data.** There are no live
+data feeds yet. See [What's not done](#whats-not-done).
+
+## Run it locally
+
+Needs Python 3.11+ and PostgreSQL 14+ (with the `pg_trgm` extension, which ships with PostgreSQL).
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+cp .env.example .env            # then set PC_COOKIE_SECURE=false for local http
+createdb property_check
+.venv/bin/property-check migrate
+.venv/bin/property-check ingest  # loads data/demo
+.venv/bin/property-check create-user --email you@example.org --name "Your Name" --role admin
+.venv/bin/property-check serve   # http://127.0.0.1:8000
+```
+
+Roles: `citizen` and `bank` can search and read reports; `official` can also resolve
+the review queue; `admin` can view the review queue and the audit log. There are no
+default accounts. Every user is created with `create-user`, which asks for the password.
+
+## Tests
+
+```bash
+createdb property_check_test     # optional: the suite creates it if your user may
+.venv/bin/pytest
+```
+
+The suite runs against a real PostgreSQL database, which it **drops and recreates**.
+It refuses to run unless the database name contains `test`. It covers auth (hashing,
+lockout, cookies, CSRF), role access, all 12 demo searches, warnings, stable IDs,
+review decisions and undo, the append-only audit log, and matching accuracy against
+the answer key.
+
+`tools/evaluate.py data/demo` prints the full matching scorecard.
+
+## How it fits together
+
+```
+sources (CSV today)  ->  connectors  ->  source_records          (raw, never rewritten)
+                                              |
+review_decisions  ------------------------>  recompute()  ->  properties, record_links,
+                                              (matching engine)    flags, property_parties
+                                                                   (derived, rebuilt each time)
+                                              |
+                                         FastAPI  ->  web UI
+                                              |
+                                         audit_log (append-only, enforced by a DB trigger)
+```
+
+| Path | What |
+|---|---|
+| `src/property_check/matching/` | Record linkage engine: normalisation, matching, loan dedupe, warnings |
+| `src/property_check/connectors.py` | Source connectors (CSV now; live feeds implement the same interface) |
+| `src/property_check/pipeline.py` | Ingest and recompute, inside one transaction under an advisory lock |
+| `src/property_check/auth.py` | Argon2id passwords, DB-backed sessions, CSRF, lockout, roles |
+| `src/property_check/api.py` | HTTP API, security headers, static UI |
+| `src/property_check/search.py` | Search via PostgreSQL (`pg_trgm` shortlist, engine rules decide) |
+| `migrations/` | Alembic migrations |
+| `data/demo/` | Synthetic dataset, answer key and demo scenarios |
+
+### Security decisions
+- **Passwords:** Argon2id. Sessions are random 256-bit tokens; the database stores only a SHA-256 of each.
+- **Cookies and CSRF:** cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` unless `PC_COOKIE_SECURE=false`. Every POST also needs the session's CSRF token.
+- **Lockout:** an account locks for 15 minutes after 5 failed logins (both configurable).
+- **Purpose and audit:** every search and report view requires a purpose and is written to `audit_log` with the user, role and IP. The database rejects UPDATE, DELETE and TRUNCATE on that table.
+- **Review safety:** an invalid review decision is rolled back whole, so no partial state is left behind.
+- **No secrets in code:** configuration comes only from environment variables (`.env.example`).
+
+## What's not done
+- **Live data:** read-only feeds or agreements for DORIS, DLRC, CERSAI and MCA21. Only CSV connectors exist.
+- **Scale:** the full recompute on each change is fine for the demo (well under a second) but not for city-scale data. It needs incremental, per-property recompute.
+- **Language:** no Hindi or Devanagari support, and no text recognition for older deeds.
+- **Coverage:** no court cases, property-tax dues, DDA lease status or ULPIN.
+- **Accounts:** no self-service password reset or admin user screens (users come from the CLI), no single sign-on, no two-factor login.
+- **Rate limiting:** only per-account lockout. Per-IP rate limiting belongs in front of the app.
+- **Retention:** no retention or archiving policy for `audit_log` yet. It holds search terms, which can be personal data under the DPDP Act, 2023.
+- **Docker:** `Dockerfile` and `docker-compose.yml` are written but **not yet tested**.

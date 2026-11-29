@@ -1,0 +1,233 @@
+"""HTTP API and static UI."""
+import csv
+import logging
+import re
+from pathlib import Path
+from typing import Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from . import audit, auth, pipeline
+from .auth import Principal, current_principal, require_csrf, require_roles
+from .config import get_settings
+from .db import get_db
+from .models import AuditEntry, Property, RecordLink, ReviewDecision, SourceRecord, User
+from .search import classify, search
+
+log = logging.getLogger("property_check")
+WEB = Path(__file__).parent / "web"
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+ROLES = {"citizen": "Citizen / buyer", "bank": "Bank / lender", "official": "Government official", "admin": "Administrator"}
+PURPOSES = {"purchase": "Due diligence before buying", "loan": "Checking collateral for a loan",
+            "legal": "Court or legal proceeding", "verification": "Government verification"}
+AUDIT_PURPOSES = {**PURPOSES, "review": "Resolving the review queue", "auth": "Signing in or out"}
+PUBLIC_ID = re.compile(r"P-\d{6}")
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                               "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+
+class LoginIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class DecisionIn(BaseModel):
+    source: Literal["CERSAI", "MCA21"]
+    ref: str = Field(pattern=r"^\d{5,15}$")
+    decision: Literal["confirm", "reject", "reopen"]
+    property_id: str | None = Field(default=None, pattern=r"^P-\d{6}$")
+    note: str = Field(default="", max_length=300)
+
+
+def _me(p: Principal) -> dict:
+    u = p.user
+    return {"user": {"name": u.display_name, "email": u.email, "role": u.role, "role_label": ROLES[u.role]},
+            "csrf": p.session.csrf_token,
+            "can": {"review": u.role in ("official", "admin"), "decide": u.role == "official",
+                    "audit": u.role == "admin"}}
+
+
+def _purpose(purpose: str) -> str:
+    if purpose not in PURPOSES:
+        raise HTTPException(400, "Choose a purpose for this search. Every search is logged with its purpose.")
+    return purpose
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="Property Check", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def headers(request: Request, call_next):
+        response = await call_next(request)
+        for k, v in SECURITY_HEADERS.items():
+            response.headers.setdefault(k, v)
+        return response
+
+    @app.exception_handler(Exception)
+    async def unhandled(request: Request, exc: Exception):  # never leak a stack trace to the client
+        log.exception("Unhandled error on %s", request.url.path)
+        return JSONResponse({"detail": "Something went wrong on the server."}, status_code=500)
+
+    for path, (name, ctype) in STATIC.items():
+        app.add_api_route(path, (lambda n=name, c=ctype: FileResponse(WEB / n, media_type=c)), methods=["GET"],
+                          include_in_schema=False)
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz(db: Session = Depends(get_db)):
+        db.execute(select(1))
+        return {"ok": True}
+
+    # ---------------------------------------------------------------- auth
+    @app.post("/api/auth/login")
+    def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
+        try:
+            user = auth.authenticate(db, body.email, body.password)
+        except auth.LoginError as e:
+            audit.record(db, action="login_failed", purpose="auth", query=body.email.strip().lower(),
+                         outcome=e.message, request=request)
+            db.commit()
+            raise HTTPException(e.status_code, e.message)
+        token, sess = auth.start_session(db, user)
+        audit.record(db, action="login", user=user, purpose="auth", request=request)
+        db.commit()
+        response.set_cookie(auth.COOKIE, token, httponly=True, secure=get_settings().cookie_secure,
+                            samesite="strict", max_age=get_settings().session_hours * 3600, path="/")
+        return _me(Principal(user, sess))
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request, response: Response, p: Principal = Depends(require_csrf),
+               db: Session = Depends(get_db)):
+        audit.record(db, action="logout", user=p.user, purpose="auth", request=request)
+        db.commit()
+        auth.end_session(db, request.cookies.get(auth.COOKIE))
+        response.delete_cookie(auth.COOKIE, path="/")
+        return {"ok": True}
+
+    @app.get("/api/me")
+    def me(p: Principal = Depends(current_principal)):
+        return _me(p)
+
+    # ---------------------------------------------------------------- search and reports
+    @app.get("/api/meta")
+    def meta(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+        examples = []
+        demo = Path(get_settings().data_dir) / "demo" / "demo_queries.csv"
+        if demo.exists():
+            with open(demo, newline="", encoding="utf-8") as f:
+                examples = [{"query": r["search_input"], "type": r["input_type"]} for r in csv.DictReader(f)]
+        pending = db.scalar(select(func.count()).select_from(RecordLink)
+                            .where(RecordLink.status.in_(("review", "unmatched")))) or 0
+        props = db.scalar(select(func.count()).select_from(Property).where(Property.is_current)) or 0
+        return {"roles": ROLES, "purposes": PURPOSES, "examples": examples,
+                "stats": {"properties": props, "pending_review": pending if _me(p)["can"]["review"] else None}}
+
+    @app.get("/api/search")
+    def do_search(request: Request, q: str = Query("", max_length=120), purpose: str = "",
+                  p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+        _purpose(purpose)
+        q = q.strip()
+        if not q:
+            raise HTTPException(400, "Enter something to search for.")
+        kind, hits = search(db, q)
+        audit.record(db, action="search", user=p.user, purpose=purpose, query=q,
+                     outcome=f"{len(hits)} result(s)", request=request)
+        db.commit()
+        return {"query": q, "input_type": kind, "results": [h.summary for h in hits]}
+
+    @app.get("/api/property/{public_id}")
+    def report(public_id: str, request: Request, purpose: str = "", p: Principal = Depends(current_principal),
+               db: Session = Depends(get_db)):
+        _purpose(purpose)
+        if not PUBLIC_ID.fullmatch(public_id):
+            raise HTTPException(404, "No such property.")
+        prop = db.scalar(select(Property).where(Property.public_id == public_id, Property.is_current))
+        if prop is None:
+            raise HTTPException(404, "No such property.")
+        audit.record(db, action="view_report", user=p.user, purpose=purpose, query=public_id,
+                     outcome=prop.display, request=request)
+        db.commit()
+        return prop.report
+
+    # ---------------------------------------------------------------- review queue
+    @app.get("/api/review")
+    def review_queue(p: Principal = Depends(require_roles("official", "admin")), db: Session = Depends(get_db)):
+        links = db.scalars(select(RecordLink).where(RecordLink.status != "auto")).all()
+        props = {r.id: r for r in db.scalars(select(Property))}
+        by_pub = {r.public_id: r for r in props.values()}
+        payloads = {(s, r): pl for s, r, pl in db.execute(
+            select(SourceRecord.source, SourceRecord.source_ref, SourceRecord.payload)
+            .where(SourceRecord.source.in_(("CERSAI", "MCA21", "DORIS"))))}
+        latest = {}
+        for d, name, role in db.execute(select(ReviewDecision, User.display_name, User.role)
+                                        .join(User, User.id == ReviewDecision.user_id)
+                                        .order_by(ReviewDecision.id)):
+            latest[(d.source, d.source_ref)] = None if d.decision == "reopen" else {
+                "time": d.created_at.isoformat(), "by": name, "role": role, "note": d.note, "decision": d.decision}
+        ref = lambda row: {"pid": row.public_id, "address": row.display} if row else None
+        order = {"review": 0, "unmatched": 1, "confirmed": 2, "rejected": 3}
+        items = []
+        for l in sorted(links, key=lambda l: (order.get(l.status, 4), l.source, l.source_ref)):
+            prop = props.get(l.property_id)
+            det = l.details or {}
+            items.append({
+                "source": l.source, "ref": l.source_ref, "status": l.status, "reason": l.reason,
+                "confidence": l.confidence, "resolvable": bool(det.get("resolvable")),
+                "pending": l.status in ("review", "unmatched"),
+                "suggested": ref(prop) if l.status == "review" else None,
+                "linked": ref(prop) if l.status == "confirmed" else None,
+                "rejected_suggestion": ref(by_pub.get(det.get("rejected_pid"))),
+                "candidates": [ref(by_pub.get(c)) for c in det.get("candidates") or [] if by_pub.get(c)],
+                "original_reason": (det.get("original") or {}).get("reason"),
+                "decision": latest.get((l.source, l.source_ref)),
+                "record": payloads.get((l.source, l.source_ref), {})})
+        return {"items": items}
+
+    @app.post("/api/review/decision")
+    def decide(body: DecisionIn, request: Request, p: Principal = Depends(require_csrf),
+               db: Session = Depends(get_db)):
+        if p.user.role != "official":
+            raise HTTPException(403, "Only a government official can resolve review items.")
+        d = ReviewDecision(source=body.source, source_ref=body.ref, decision=body.decision,
+                           property_public_id=body.property_id, note=body.note.strip(), user_id=p.user.id)
+        db.add(d)
+        db.flush()
+        try:
+            pipeline.recompute(db, strict_decision_id=d.id)
+        except pipeline.DecisionError as e:
+            db.rollback()
+            raise HTTPException(409, str(e))
+        link = db.get(RecordLink, (body.source, body.ref))
+        target = db.get(Property, link.property_id) if link and link.property_id else None
+        outcome = {"confirm": f"linked to {target.public_id} ({target.display})" if target else "linked",
+                   "reject": "rejected; not shown in any report",
+                   "reopen": "decision undone; back in the queue"}[body.decision]
+        audit.record(db, action=f"review_{body.decision}", user=p.user, purpose="review",
+                     query=f"{body.source} {body.ref}",
+                     outcome=outcome + (f" | note: {d.note}" if d.note else ""), request=request)
+        db.commit()
+        return {"ok": True, "message": f"{body.source} {body.ref}: {outcome}.",
+                "pid": target.public_id if target else None}
+
+    # ---------------------------------------------------------------- audit log
+    @app.get("/api/audit")
+    def audit_log(limit: int = Query(200, ge=1, le=1000), p: Principal = Depends(require_roles("admin")),
+                  db: Session = Depends(get_db)):
+        rows = db.execute(select(AuditEntry, User.display_name).outerjoin(User, User.id == AuditEntry.user_id)
+                          .order_by(AuditEntry.id.desc()).limit(limit))
+        return {"roles": ROLES, "purposes": AUDIT_PURPOSES, "entries": [
+            {"time": a.at.isoformat(), "user": name or "", "role": a.role, "purpose": a.purpose,
+             "action": a.action, "query": a.query, "outcome": a.outcome, "ip": a.client_ip} for a, name in rows]}
+
+    return app

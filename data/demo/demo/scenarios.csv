@@ -1,0 +1,14 @@
+scenario,property_id,title,what_to_show
+S1,PROP-0001,Clean record,"One owner, one DDA conveyance deed, no loans. Report shows no warnings."
+S2,PROP-0002,"Same person, different spellings",DORIS says 'Rajesh Kumar Sharma'; CERSAI says 'RAJESH KR SARMA' with an abbreviated address. The matcher links them and shows one active home loan.
+S3,PROP-0003,Sold but not mutated,DORIS has a 2023 sale to Gurpreet Singh Bedi; DLRC still shows Suresh Dahiya. Flag: owner_mismatch.
+S4,PROP-0004,Company loan in both registries,"The same charge appears in CERSAI and MCA21 with equal amounts. Show it once, citing both sources."
+S5,PROP-0005,Registries disagree on amount,"CERSAI says Rs 1.2 crore, MCA21 says Rs 1.02 crore. Flag: charge_amount_mismatch."
+S6,PROP-0006,Loan repaid,"One loan, satisfied in 2020. Report shows it as closed, no active encumbrance."
+S7,PROP-0007,Pledged twice,Two active loans from different lenders on one shop. Flag: multiple_active_charges.
+S8,PROP-0008,Sold with a loan still open,"Manoj Verma's 2016 loan was never satisfied, but he sold to Neha Kapoor in 2024. Flag: sale_with_active_charge."
+S9,PROP-0009,Plot carved out of farmland,A 150 sq yd plot was sold out of the khasra; DLRC still shows the whole khasra with Rakesh Rana. Flag: partial_khasra_sale.
+S10,PROP-0010,Joint owners by gift,"Father gifted the house to two children, 50/50. Shows chain of title and shares."
+S11,PROP-0011,"Same name, different people (1 of 2)",Two unrelated men named Sunil Kumar Yadav. The matcher must NOT merge them; address and father's name separate them.
+S12,PROP-0012,"Same name, different people (2 of 2)",See previous row.
+S13,PROP-0013,Low-confidence match,"The CERSAI record has only 'SAKET, NEW DELHI' as the address. Should land in the manual review queue, not auto-link."
