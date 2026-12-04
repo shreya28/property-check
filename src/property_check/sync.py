@@ -165,12 +165,30 @@ def run_sync(source: str, *, trigger: str = "cli", user_id=None, force: bool = F
                     f"{source}: {counts.rejected} of {counts.processed} records failed validation, "
                     f"above the {int(MAX_REJECT_RATIO * 100)}% limit. Nothing was imported.")
             if recompute and changed and spec.feeds:
+                from .pipeline import MatchingVersionError
                 from .pipeline import recompute as do_recompute
-                do_recompute(w)
+                try:
+                    with w.begin_nested():
+                        do_recompute(w)
+                except MatchingVersionError as e:
+                    # Keep the imported evidence; re-matching waits for an explicit activation.
+                    log.warning("%s imported, matching paused: %s", source, e)
             w.commit()
     except Exception as e:  # noqa: BLE001  (every failure must be recorded, not just connector errors)
         return _finish_failed(run_id, source, e, connector, counts)
     return _finish_ok(run_id, spec, connector, counts, rejections)
+
+
+def record_problems(schema, raw, row: dict, columns, seen: set) -> list[str]:
+    """Why a record would be rejected (empty = valid). Shared by syncs and the evaluation harness."""
+    reasons = schema.validate(row, columns)
+    if raw.ref and len(raw.ref) > 64:
+        reasons.append("record ID is longer than 64 characters")
+    if raw.ref and raw.ref in seen:
+        reasons.append("record ID appears more than once in this import")
+    if not raw.ref and not reasons:
+        reasons.append(f"{schema.key}: missing record ID")
+    return reasons
 
 
 def _ingest(w: Session, spec, conn: Connector, cursor, accepted: frozenset, run_id, counts: Counts,
@@ -199,13 +217,7 @@ def _ingest(w: Session, spec, conn: Connector, cursor, accepted: frozenset, run_
         for raw in page.records:
             counts.processed += 1
             row = conn.normalize(raw)
-            reasons = schema.validate(row, page.columns)
-            if raw.ref and len(raw.ref) > 64:
-                reasons.append("record ID is longer than 64 characters")
-            if raw.ref and raw.ref in seen:
-                reasons.append("record ID appears more than once in this import")
-            if not raw.ref and not reasons:
-                reasons.append(f"{schema.key}: missing record ID")
+            reasons = record_problems(schema, raw, row, page.columns, seen)
             if reasons:
                 counts.rejected += 1
                 if len(rejections) < MAX_STORED_REJECTIONS:

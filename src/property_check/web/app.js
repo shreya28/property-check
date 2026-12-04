@@ -9,6 +9,17 @@ const FLAG_LABELS = {
   multiple_active_charges: "More than one active loan on this property",
   charge_amount_mismatch: "CERSAI and MCA21 disagree on the loan amount",
   charge_only_in_mca21: "Loan filed with MCA21 but not with CERSAI",
+  ownership_date_conflict: "Land record and sale deed disagree on when ownership changed",
+};
+const SIGNAL_LABELS = {
+  record_id: "Record ID", registration_number: "Registration number", khasra: "Village and khasra",
+  partial_parcel: "Part of a parcel", address: "Address", location: "PIN code",
+  ownership_on_loan_date: "Borrower owned it on the loan date", ownership_ever: "Borrower ever recorded here",
+  same_loan_other_registry: "Same loan in the other registry", borrower_property: "Borrower's own properties",
+};
+const OUTCOME_LABELS = {
+  auto: "Linked automatically", review: "Held for human review", unmatched: "Not matched",
+  confirmed: "Confirmed by a reviewer", rejected: "Rejected by a reviewer",
 };
 const INPUT_TYPES = {
   registration_no: "DORIS registration number", cin: "Company CIN", khasra: "Village and khasra",
@@ -19,6 +30,7 @@ const AUDIT_ACTIONS = {
   sync_queued: "Queued a sync", schema_accepted: "Accepted new source fields",
   search: "Search", view_report: "Viewed report", review_confirm: "Confirmed link",
   review_reject: "Rejected link", review_reopen: "Undid decision",
+  matching_activate: "Changed matching settings",
 };
 const VIEWS = ["search", "review", "audit", "sources"];
 const STATUS_LABELS = {
@@ -338,7 +350,7 @@ function renderReport(p) {
           h("td", {}, h("span", { class: `badge ${s.status === "review" ? "medium" : "ok"}` },
             { auto: "Automatic", confirmed: "Confirmed by reviewer", review: "Needs review" }[s.status] || s.status)),
           h("td", { class: "num" }, `${Math.round(s.confidence * 100)}%`),
-          h("td", {}, s.reason))))))));
+          h("td", {}, s.reason, evidenceBlock(s.evidence, "Evidence")))))))));
 
   return h("article", { class: "report", "aria-label": `Report for ${p.address}` },
     head,
@@ -389,6 +401,30 @@ async function decide(it, decision, propertyId, note, errEl) {
 
 function propLink(p) {
   return h("a", { href: `#property/${p.pid}` }, `${p.address} (${p.pid})`);
+}
+
+// Why the engine decided what it did: every signal, its score, and the algorithm version.
+function evidenceBlock(ev, label = "Matching evidence") {
+  if (!ev || !ev.signals) return null;
+  const verdict = { supports: ["ok", "Supports"], against: ["high", "Against"], neutral: ["", "Neutral"] };
+  return h("details", { class: "evidence" },
+    h("summary", {}, label),
+    h("p", { class: "muted" },
+      `${OUTCOME_LABELS[ev.outcome] || ev.outcome} · confidence ${Math.round((ev.confidence || 0) * 100)}% (${ev.confidence_band}) · algorithm ${ev.algorithm_version}`),
+    h("ul", { class: "reasons" }, (ev.reasons || []).map((r) => h("li", {}, r))),
+    h("div", { class: "table-wrap" }, h("table", { class: "signals" },
+      h("thead", {}, h("tr", {}, ["Signal", "Score", "Weight", "Verdict", "Detail"].map((c) => h("th", { scope: "col" }, c)))),
+      h("tbody", {}, ev.signals.map((sg) => {
+        const [tone, text] = verdict[sg.verdict] || ["", sg.verdict];
+        return h("tr", {},
+          h("td", {}, SIGNAL_LABELS[sg.name] || sg.name),
+          h("td", { class: "num" }, sg.score == null ? "–" : sg.score.toFixed(2)),
+          h("td", { class: "num" }, sg.weight == null ? "–" : sg.weight.toFixed(1)),
+          h("td", {}, h("span", { class: `badge ${tone}` }, text)),
+          h("td", {}, sg.detail));
+      })))),
+    ev.candidates && ev.candidates.length > 1
+      ? h("p", { class: "muted" }, `Candidate properties: ${ev.candidates.join(", ")}`) : null);
 }
 
 function recordDetails(it) {
@@ -491,6 +527,7 @@ async function loadReview() {
               h("span", { class: `badge ${tone}` }, label)),
             h("p", { class: "reason" }, it.pending ? it.reason : `Engine said: ${it.original_reason || it.reason}`),
             it.pending && it.suggested ? h("p", {}, "Suggested property: ", propLink(it.suggested)) : null,
+            evidenceBlock(it.evidence, `Why (confidence ${Math.round((it.evidence?.confidence ?? it.confidence) * 100)}%, algorithm ${it.algorithm_version || "?"})`),
             recordDetails(it),
             it.pending ? pendingActions(it, official) : resolvedActions(it, official));
         }))
@@ -625,6 +662,45 @@ function sourceCard(src) {
     h("details", { class: "record" }, h("summary", {}, "Access still needed"), h("p", {}, src.permissions)));
 }
 
+const CAUSE_LABELS = {
+  baseline: "First versioned record", new_record: "New record", source_changed: "Source record changed", related_record_changed: "Another record changed",
+  config_activated: "Matching settings changed", review_decision: "Reviewer decision", record_removed: "Record removed",
+};
+
+function matchingPanel(m) {
+  if (!m) return null;
+  const a = m.active;
+  const out = (x) => `${x[0] || "–"}${x[1] ? " " + x[1] : ""}`;
+  return h("section", { class: "section" },
+    h("h2", { class: "section-title" }, "Record matching"),
+    m.version_mismatch
+      ? h("p", { class: "callout high", role: "alert" },
+        `Stored decisions were made by algorithm ${a.algorithm_version}; this server runs ${m.engine_version}. Re-matching is paused until an administrator activates a configuration for ${m.engine_version} (property-check matching activate).`)
+      : null,
+    m.file_differs
+      ? h("p", { class: "callout medium" },
+        "config/matching.toml differs from the settings in force. Nothing changes until it is activated; run property-check matching diff to see the effect.")
+      : null,
+    m.file_error ? h("p", { class: "callout high" }, `config/matching.toml has a problem: ${m.file_error}`) : null,
+    a ? h("dl", { class: "kv" },
+      h("dt", {}, "Settings in force"), h("dd", {}, `#${a.id} (${a.config_hash}), algorithm ${a.algorithm_version}`),
+      h("dt", {}, "Activated"), h("dd", {}, `${fmtWhen(a.activated_at)} by ${a.activated_by}: ${a.note}`),
+      ...Object.entries(a.thresholds).flatMap(([k, v]) => [h("dt", {}, k.replace(/_/g, " ")), h("dd", {}, String(v))]),
+      h("dt", {}, "Decisions by algorithm"),
+      h("dd", {}, Object.entries(m.decisions_by_version).map(([v, n]) => `${v || "unversioned"}: ${n}`).join(", ") || "–"),
+      h("dt", {}, "Logged changes"),
+      h("dd", {}, Object.entries(m.history_by_cause).map(([c, n]) => `${CAUSE_LABELS[c] || c}: ${n}`).join(", ") || "none"))
+      : h("p", { class: "muted" }, "No settings activated yet; the first rebuild activates config/matching.toml."),
+    m.recent_changes.length ? h("details", {},
+      h("summary", {}, `Latest decision changes (${m.recent_changes.length})`),
+      h("div", { class: "table-wrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["When", "Record", "Cause", "Before", "After", "Algorithm"].map((c) => h("th", { scope: "col" }, c)))),
+        h("tbody", {}, m.recent_changes.map((c) => h("tr", {},
+          h("td", { class: "num" }, fmtWhen(c.at)), h("td", {}, h("span", { class: "ref" }, `${c.source} ${c.ref}`)),
+          h("td", {}, CAUSE_LABELS[c.cause] || c.cause), h("td", {}, out(c.from)), h("td", {}, out(c.to)),
+          h("td", {}, `${c.algorithm_version} / #${c.config_id}`))))))) : null);
+}
+
 async function loadSources() {
   clearTimeout(state.sourcesTimer);
   const box = $("#sources-list");
@@ -641,6 +717,7 @@ async function loadSources() {
         pr.available ? null : h("span", { class: "muted" }, " " + pr.status))));
     box.replaceChildren(
       h("div", { class: "cards" }, data.sources.map(sourceCard)),
+      matchingPanel(data.matching),
       h("h2", { class: "section-title" }, "Document and text processing"),
       h("p", { class: "muted" }, "Open-source tools running on this server. Personal data and deeds are never sent to an external service without an approved privacy review."),
       h("div", { class: "table-wrap" }, h("table", {},

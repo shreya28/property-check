@@ -61,7 +61,9 @@ def prepare_row(record_type: str, row: dict) -> dict:
     if not fields:
         return row
     t = _transliterator()
-    return {**row, **{f: t.transliterate(row[f]) for f in fields}}
+    # Keep the original text, so reports can show it next to the transliteration.
+    return {**row, **{f: t.transliterate(row[f]) for f in fields},
+            "_original": {**row.get("_original", {}), **{f: row[f] for f in fields}}}
 
 
 def overview() -> list[dict]:

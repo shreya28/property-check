@@ -9,6 +9,12 @@ Command line.
   property-check accept-schema SOURCE            accept a blocked change to a source's fields
   property-check integrations                    check config: modes, limits, costs, processing providers
   property-check usage [--period YYYY-MM]        API calls, records and estimated cost this month
+  property-check evaluate [--data DIR] [--config FILE] [--out DIR]
+                                                 score matching against a labelled answer key (synthetic)
+  property-check matching show                   the matching configuration in force
+  property-check matching diff [--config FILE]   which stored decisions a config would change (read-only)
+  property-check matching activate --note WHY [--config FILE]   switch config; every change is logged
+  property-check matching history [--source S --ref R] [--limit N]   decision changes, newest first
   property-check create-user --email E --name N --role R   (asks for the password)
   property-check serve [--host H] [--port P]     run the web app
 """
@@ -77,6 +83,25 @@ def main(argv: list[str] | None = None) -> None:
     p_use.add_argument("--period", help="YYYY-MM (IST); default: this month")
     p_acc = sub.add_parser("accept-schema")
     p_acc.add_argument("source")
+    p_ev = sub.add_parser("evaluate")
+    p_ev.add_argument("--data", default="data/demo", help="folder with sources/ and answer_key/")
+    p_ev.add_argument("--config", help="matching config file (default config/matching.toml)")
+    p_ev.add_argument("--out", default="reports", help="where to write evaluation.json and evaluation.md")
+    p_ev.add_argument("--min-precision", type=float, default=None,
+                      help="exit non-zero if automatic-link precision is below this (0-1)")
+    p_m = sub.add_parser("matching")
+    msub = p_m.add_subparsers(dest="mcmd", required=True)
+    msub.add_parser("show")
+    p_md = msub.add_parser("diff")
+    p_md.add_argument("--config")
+    p_md.add_argument("--limit", type=int, default=50)
+    p_ma = msub.add_parser("activate")
+    p_ma.add_argument("--config")
+    p_ma.add_argument("--note", required=True, help="why the configuration is changing")
+    p_mh = msub.add_parser("history")
+    p_mh.add_argument("--source")
+    p_mh.add_argument("--ref")
+    p_mh.add_argument("--limit", type=int, default=30)
     p_user = sub.add_parser("create-user")
     p_user.add_argument("--email", required=True)
     p_user.add_argument("--name", required=True)
@@ -186,6 +211,83 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(str(e))
             s.commit()
         print(f"Accepted the new field set for {args.source.upper()}. Run a sync to import it.")
+    elif args.cmd == "evaluate":
+        from .evaluation import evaluate, summary_lines, write_reports
+        from .matching.config import MatchingConfigError, load_file
+        try:
+            result = evaluate(args.data, load_file(args.config))
+        except (FileNotFoundError, ValueError, MatchingConfigError) as e:
+            sys.exit(str(e))
+        j, m = write_reports(result, args.out)
+        print("\n".join(summary_lines(result)))
+        print(f"Reports: {m} and {j}")
+        prec = result["linking"]["precision"]
+        if args.min_precision is not None and (prec is None or prec < args.min_precision):
+            sys.exit(f"Precision {prec} is below the required {args.min_precision}.")
+    elif args.cmd == "matching":
+        from . import pipeline
+        from .matching.config import MatchingConfigError, load_file
+        from .models import MatchDecisionHistory
+        if args.mcmd == "show":
+            with db.session() as s:
+                row = pipeline.active_config(s, bootstrap=False)
+            if row is None:
+                print("No configuration activated yet; the first rebuild activates config/matching.toml.")
+            else:
+                print(f"Config {row.id} ({row.config_hash}), algorithm {row.algorithm_version}, activated "
+                      f"{row.activated_at:%Y-%m-%d %H:%M} by {row.activated_by}: {row.note}")
+                for k, v in row.thresholds.items():
+                    print(f"  {k:<22} {v}")
+            from .matching.engine import ALGORITHM_VERSION
+            if row is not None and row.algorithm_version != ALGORITHM_VERSION:
+                print(f"! This code is algorithm {ALGORITHM_VERSION}: re-matching is paused until a config "
+                      "for it is activated.")
+            return
+        try:
+            proposed = load_file(args.config) if args.mcmd in ("diff", "activate") else None
+        except MatchingConfigError as e:
+            sys.exit(str(e))
+        if args.mcmd == "diff":
+            with db.session() as s:
+                try:
+                    d = pipeline.matching_diff(s, proposed)
+                except pipeline.MatchingVersionError as e:
+                    sys.exit(str(e))
+                s.rollback()
+            cur = d["active"]
+            print(f"Active:   {cur['config_hash'] if cur else '(none)'}   Proposed: {d['proposed']['config_hash']}")
+            if cur:
+                for k, v in d["proposed"]["thresholds"].items():
+                    if cur["thresholds"].get(k) != v:
+                        print(f"  {k}: {cur['thresholds'].get(k)} -> {v}")
+            print(f"{len(d['changes'])} stored decisions would change"
+                  + (": " + ", ".join(f"{k} x{n}" for k, n in sorted(d["summary"].items())) if d["changes"] else "."))
+            for c in d["changes"][:args.limit]:
+                print(f"  {c['source']:<7} {c['ref']:<24} {c['from_status']}/{c['from_property'] or '-'} -> "
+                      f"{c['to_status']}/{c['to_property'] or '-'}   {c['reason']}")
+        elif args.mcmd == "activate":
+            with db.session() as s:
+                try:
+                    out = pipeline.activate_config(s, proposed, args.note)
+                except (ValueError, pipeline.MatchingVersionError) as e:
+                    sys.exit(str(e))
+                s.commit()
+            if not out["changed"]:
+                print(out["message"])
+            else:
+                print(f"Activated config {out['config_id']} (replacing {out['previous_config_id']}). "
+                      f"{out['recompute']['decisions_changed']} decisions changed; each is in the decision history.")
+        elif args.mcmd == "history":
+            with db.session() as s:
+                q = select(MatchDecisionHistory).order_by(MatchDecisionHistory.id.desc()).limit(args.limit)
+                if args.source:
+                    q = q.where(MatchDecisionHistory.source == args.source.upper())
+                if args.ref:
+                    q = q.where(MatchDecisionHistory.source_ref == args.ref)
+                for h in s.scalars(q):
+                    print(f"{h.at:%Y-%m-%d %H:%M} {h.source:<7} {h.source_ref:<24} {h.cause:<23} "
+                          f"{h.old_status or '-'}/{h.old_property or '-'} -> {h.new_status or '-'}/"
+                          f"{h.new_property or '-'}  (algorithm {h.algorithm_version}, config {h.config_id})")
     elif args.cmd == "create-user":
         from .auth import check_password_policy, hash_password
         from .models import User

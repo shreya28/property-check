@@ -5,3 +5,6 @@ __pycache__/
 .env
 *.log
 .dev-accounts.txt
+
+# evaluation output (property-check evaluate)
+reports/

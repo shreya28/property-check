@@ -31,6 +31,7 @@ def detail(eng, p, public_id: str, matches: list[dict]) -> dict:
         "last_transfer": str(transfers[-1]["date"]) if transfers else None,
         "flags": [{"type": f, "severity": s, "detail": d} for f, s, d in p.flags],
         "sources": [{"source": m["source"], "ref": m["ref"], "status": m["status"],
-                     "confidence": m["confidence"], "reason": m["reason"]} for m in matches],
+                     "confidence": m["confidence"], "reason": m["reason"], "evidence": m.get("evidence")}
+                    for m in matches],
     })
     return out

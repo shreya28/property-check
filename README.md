@@ -69,11 +69,25 @@ data; `docker compose down -v` also deletes the database volume.
 The suite runs against a real PostgreSQL database, which it **drops and recreates**.
 It refuses to run unless the database name contains `test`. It covers auth (hashing,
 lockout, cookies, CSRF), role access, all 12 demo searches, warnings, stable IDs,
-review decisions and undo, the append-only audit log, matching accuracy against the
-answer key, and the connector framework: pagination, retries, auth failures, schema
-changes, rejected records, versioned evidence, incremental and background syncs.
+review decisions and undo, the append-only audit log, and the connector framework:
+pagination, retries, auth failures, schema changes, rejected records, versioned evidence,
+incremental and background syncs. Matching tests cover every validation scenario (correct,
+incorrect and ambiguous matches, namesakes, Hindi records, conflicting dates, partial khasra,
+duplicate loans, missing registration numbers), threshold changes, decision history,
+rebuild consistency and a held-out synthetic dataset.
 
-`tools/evaluate.py data/demo` prints the full matching scorecard.
+## Matching quality
+
+```bash
+property-check evaluate            # precision, recall, F1, coverage, confusion matrix -> reports/
+property-check matching diff       # what a threshold change in config/matching.toml would change
+property-check matching activate --note "why"
+```
+
+Every decision is automatic, human review or unmatched, with stored evidence, algorithm version
+and config. Editing `config/matching.toml` changes nothing until it's activated, and every
+changed decision is logged. All accuracy figures come from **synthetic data** and are not a
+measure of real-world accuracy. See [docs/MATCHING.md](docs/MATCHING.md).
 
 ## How it fits together
 
@@ -93,7 +107,9 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
 
 | Path | What |
 |---|---|
-| `src/property_check/matching/` | Record linkage engine: normalisation, matching, loan dedupe, warnings |
+| `src/property_check/matching/` | Record linkage engine: normalisation, matching, evidence, loan dedupe, warnings; `config.py` loads thresholds |
+| `src/property_check/evaluation.py` | Scores matching against a labelled answer key (`property-check evaluate`) |
+| `config/matching.toml` | Proposed matching thresholds; the database holds the activated ones |
 | `src/property_check/connectors/` | Connector interface, CSV and HTTP adapters, schemas, registry, one module per source |
 | `src/property_check/sync.py` | Transactional syncs, schema-change blocking, retries, background worker, source status |
 | `src/property_check/pipeline.py` | Ingest and recompute, inside one transaction under an advisory lock |
@@ -114,8 +130,10 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
 ## What's not done
 - **Live data:** the connector framework is ready, but there is no official access to DORIS, DLRC, CERSAI or MCA21 yet, so every source still runs on CSV. See [docs/CONNECTORS.md](docs/CONNECTORS.md#7-external-permissions-still-required).
 - **Scale:** the full recompute on each change is fine for the demo (well under a second) but not for city-scale data. It needs incremental, per-property recompute.
-- **Language:** Devanagari names and addresses are transliterated locally for matching, but the result is
-  approximate and not validated on real records. OCR for scanned deeds is built (Tesseract, local) but not
+- **Real-world accuracy:** matching has only been measured on synthetic data. A labelled, anonymised sample of
+  real records is needed before automatic links can be trusted (see [docs/MATCHING.md](docs/MATCHING.md)).
+- **Language:** Devanagari names and addresses are transliterated locally for matching (reports keep the original
+  script), but the result is approximate and not validated on real records. OCR for scanned deeds is built (Tesseract, local) but not
   yet installed or tested on real scans.
 - **Coverage:** no court cases, property-tax dues, DDA lease status or ULPIN.
 - **Accounts:** no self-service password reset or admin user screens (users come from the CLI), no single sign-on, no two-factor login.

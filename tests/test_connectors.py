@@ -1,4 +1,5 @@
 """Connector unit tests: no database, no network (HTTP goes through httpx.MockTransport)."""
+import csv
 import json
 
 import httpx
@@ -52,7 +53,11 @@ def test_builtin_sources_implement_the_interface(source):
     assert pages and conn.watermark and conn.data_as_of
     first = pages[0].records[0]
     assert set(conn.normalize(first)) == set(spec.schema.columns)
-    assert all(not spec.schema.validate(conn.normalize(r), pages[0].columns) for p in pages for r in p.records)
+    invalid = {r.row_number for p in pages for r in p.records if spec.schema.validate(conn.normalize(r), p.columns)}
+    with open(DATA / "answer_key" / "matches.csv", newline="", encoding="utf-8") as f:
+        planted = {int(t["row_number"]) for t in csv.DictReader(f)
+                   if t["source"] == source and t["expected_status"] == "rejected"}
+    assert invalid == planted  # only the deliberately broken demo records fail validation
     assert list(conn.pages(conn.watermark)) == []  # unchanged file: nothing to read
 
 

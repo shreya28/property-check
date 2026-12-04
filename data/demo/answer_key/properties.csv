@@ -158,7 +158,19 @@ PROP-0156,urban,residential,North West,Rohini Sector 9,"C-37, Rohini Sector 9, D
 PROP-0157,urban,residential,West,Janakpuri C Block,"B-273, Janakpuri C Block, Delhi 110058",71,Meena Rani Rana (1),,1,1,3380000,
 PROP-0158,rural,agricultural,West,Mundka,"Khasra 60//9, Village Mundka, West Delhi (4-15 bigha-biswa)",4003.4,Amit Prakash Sehgal (1),Amit Prakash Sehgal,0,0,0,
 PROP-0159,urban,residential,Shahdara,Shahdara,"H-78, Shahdara, Delhi 110032",124,Meena Chaudhary (1),,1,0,0,
-PROP-0160,urban,residential,South,Saket,"E-51, Saket, Delhi 110017",62,Neha Rani Aggarwal (1),,2,1,650000,
+PROP-0160,urban,residential,South,Saket,"E-51, Saket, Delhi 110017",62,Neha Rani Aggarwal (1),,2,1,650000,sale_with_active_charge
 PROP-0161,rural,agricultural,North,Alipur,"Khasra 73//2, Village Alipur, North Delhi (2-15 bigha-biswa)",2317.7,Shalini Kapoor (1),Shalini Kapoor,0,0,0,
 PROP-0162,urban,commercial,South East,Okhla Industrial Area Phase 2,"Plot 194, Okhla Industrial Area Phase 2, Delhi 110020",468,Saffron Leaf Foods Private Limited (1),,2,0,0,
 PROP-0163,urban,commercial,Central,Karol Bagh,"Plot 39, Karol Bagh, Delhi 110005",401,Rakesh Chand Sharma (1/2); Kavita Sharma (1/2),,1,0,0,
+PROP-0164,urban,residential,South,Saket,"K-12, Saket, Delhi 110017",69,Meera Joshi (1),,1,1,7000000,
+PROP-0165,rural,agricultural,North,Narela,"Khasra 77//5, Village Narela, North Delhi (3-4 bigha-biswa)",2697.0,Balwan Singh (1),Balwan Singh,0,1,1500000,
+PROP-0166,urban,residential,East,Mayur Vihar Phase 1,"M-14, Mayur Vihar Phase 1, Delhi 110091",186,Anil Saini (1),,1,0,0,
+PROP-0167,urban,residential,East,Mayur Vihar Phase 1,"M-41, Mayur Vihar Phase 1, Delhi 110091",65,Rekha Mehra (1),,1,0,0,
+PROP-0168,urban,residential,South West,Dwarka Sector 12,"D-5, Dwarka Sector 12, Delhi 110075",170,Amit Sharma (1),,1,1,4000000,
+PROP-0169,urban,residential,South West,Dwarka Sector 12,"F-9, Dwarka Sector 12, Delhi 110075",118,Amit Sharma (1),,1,0,0,
+PROP-0170,urban,residential,North West,Pitampura,"C-77, Pitampura, Delhi 110034",218,Nisha Bhatia (1),,1,1,5000000,
+PROP-0171,urban,residential,North,Model Town,"H-77, Model Town, Delhi 110009",175,Kiran Sethi (1),,2,1,9000000,
+PROP-0172,rural,agricultural,North,Alipur,"Khasra 12//7, Village Alipur, North Delhi (5-2 bigha-biswa)",4298.4,Rakesh Kumar Sharma (1),Rakesh Kumar Sharma,1,0,0,ownership_date_conflict
+PROP-0173,rural,agricultural,North West,Bawana,"Khasra 45//18, Village Bawana, North West Delhi (2-0 bigha-biswa)",1685.6,Sanjay Sharma (1),Sanjay Sharma,1,0,0,
+PROP-0174,urban,commercial,South East,Okhla Industrial Area Phase 2,"Plot 222, Okhla Industrial Area Phase 2, Delhi 110020",281,Morni Hills Packaging Private Limited (1),,1,2,42000000,multiple_active_charges
+PROP-0175,urban,residential,South West,Vasant Kunj Sector C,"T-9, Vasant Kunj Sector C, Delhi 110070",192,Farhan Qureshi (1),,1,1,6000000,

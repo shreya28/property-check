@@ -6,7 +6,7 @@ ALL DATA IS FICTIONAL. People, companies, lenders, registration numbers, khasra
 numbers, CINs and amounts are generated. Locality and village names are real Delhi
 place names used only for realism; no record corresponds to a real property.
 
-Usage:   python3 -I generate.py [output_dir] [bulk_property_count]
+Usage:   python3 -I generate_demo_data.py [output_dir] [bulk_property_count] [seed]
 Output is deterministic: the same seed always produces the same files.
 """
 import csv
@@ -125,11 +125,13 @@ def fmt(d, style):
 # ---------------------------------------------------------------- the "true" world
 class World:
     def __init__(self, seed):
+        self.seed = seed
         self.r = random.Random(seed)
         self.parties, self.props, self.companies = {}, [], {}
         self.used_houses, self.used_khasra, self.used_khewat = set(), set(), set()
         self.reg_seq, self.charge_seq = 1000, 0
-        self.scenarios, self.queries, self.orphans = [], [], []
+        self.validation_start = 10 ** 9
+        self.scenarios, self.queries, self.orphans, self.broken_doris = [], [], [], []
         self.dda = self._add_party({"party_type": "authority", "name": "Delhi Development Authority"})
 
     def _add_party(self, p):
@@ -200,7 +202,7 @@ class World:
                               area_sq_m=round((bigha + biswa / 20) * SQ_M_PER_BIGHA, 1))
 
     def transfer(self, prop, buyers, when, shares=None, deed_type="Sale Deed", sellers=None,
-                 consideration=None, mutated=True, record_deed=True, partial=None, force=None):
+                 consideration=None, mutated=True, record_deed=True, partial=None, force=None, expect=None):
         r = self.r
         prev = prop["periods"][-1] if prop["periods"] else None
         if prev:
@@ -219,7 +221,8 @@ class World:
             self.reg_seq += r.randint(1, 40)
             deed = {"reg_no": f"{when.year}/{sro(prop['district'])[0]}/1/{self.reg_seq:06d}",
                     "deed_type": deed_type, "date": when, "sellers": list(sellers), "buyers": list(buyers),
-                    "consideration": consideration, "partial": partial, "force": force or {}}
+                    "consideration": consideration, "partial": partial, "force": force or {},
+                    "expect": expect}
             prop["deeds"].append(deed)
         period = {"owners": owners, "shares": shares, "from": when, "to": None,
                   "deed": deed["reg_no"] if deed else None, "mutated": mutated, "partial": bool(partial)}
@@ -230,19 +233,23 @@ class World:
         return deed
 
     def charge(self, prop, borrower, lender, amount, created, satisfied=None, in_cersai=True,
-               in_mca=False, mca_amount=None, vague=False, mca_particulars=True, force=None):
+               in_mca=False, mca_amount=None, vague=False, mca_particulars=True, force=None,
+               expect=None, mca_created=None, mca_force=None):
         self.charge_seq += 1
         c = {"charge_key": f"CHG-{self.charge_seq:04d}", "borrower": borrower, "lender": lender,
              "amount": amount, "created": created, "satisfied": satisfied, "in_cersai": in_cersai,
              "in_mca": in_mca, "mca_amount": amount if mca_amount is None else mca_amount,
-             "vague": vague, "mca_particulars": mca_particulars, "force": force or {}}
+             "vague": vague, "mca_particulars": mca_particulars, "force": force or {},
+             "expect": expect or {}, "mca_created": mca_created or created, "mca_force": mca_force or {}}
         if satisfied is not None and satisfied <= CERSAI_START:  # closed before CERSAI existed
             c["in_cersai"] = False
         prop["charges"].append(c)
         return c
 
     def scenario(self, prop, title, show):
-        self.scenarios.append((f"S{len(self.scenarios) + 1}", prop["property_id"], title, show))
+        sid = f"S{len(self.scenarios) + 1}"
+        self.scenarios.append((sid, prop["property_id"] if prop else "NONE", title, show))
+        return sid
 
     def query(self, kind, text, props, note):
         self.queries.append((kind, text, ";".join(p["property_id"] for p in props), note))
@@ -494,10 +501,155 @@ def handcrafted(w):
                "The CERSAI record has only 'SAKET, NEW DELHI' as the address. Should land in the manual review queue, not auto-link.")
     w.query("owner_name", "Deepak Chaudhary", [p], "Loan should appear as 'needs review'")
 
-    w.orphans.append({"borrower_name": "VIKRAM SEHGAL", "borrower_type": "Individual",
+    w.orphans.append({"scenario": None, "borrower_name": "VIKRAM SEHGAL", "borrower_type": "Individual",
                       "secured_creditor": "KESTREL BANK LTD", "amount": 3200000, "created": D(2021, 1, 11),
                       "asset_type": "Residential Property",
                       "asset_address": "H.NO. Z-999, VASANT KUNJ SECTOR C, NEW DELHI 110070"})
+
+
+# ---------------------------------------------------------------- matching-validation scenarios
+def validation_scenarios(w):
+    """
+    Hard cases for record linkage (Milestone 2). Each one states the outcome a careful
+    matcher must reach; several deliberately expect HUMAN REVIEW rather than a link.
+    """
+    D = date
+    w.validation_start = len(w.props)
+
+    def urban(locality, house):
+        p = w.urban(locality, house)
+        assert p["addr"]["house"] == house, f"{house}, {locality} already used by the bulk data"
+        return p
+
+    def rural(village, khasra, bigha, biswa):
+        p = w.rural(village, khasra, bigha, biswa)
+        assert p["addr"]["khasra"] == khasra, f"{village} {khasra} already used"
+        return p
+
+    # Hindi (Devanagari) deed, English loan record
+    p = urban("Saket", "K-12")
+    meera = w.person("F", 0, "Meera", "", "Joshi")
+    w.transfer(p, [meera], D(2016, 2, 8), sellers=[w.person("M", 0)], consideration=12500000,
+               force={"second_party": "मीरा जोशी", "_tags": ["devanagari"]})
+    w.charge(p, meera, "Sapphire Bank", 7000000, D(2016, 3, 1),
+             force={"borrower_name": "MEERA JOSHI", "_tags": ["uppercase", "cross_script"]})
+    w.scenario(p, "Hindi deed, English loan",
+               "The deed names the buyer in Devanagari (मीरा जोशी); CERSAI has MEERA JOSHI. Transliteration "
+               "lets the matcher link them automatically.")
+    w.query("owner_name", "Meera Joshi", [p], "Finds a property whose deed is in Hindi")
+
+    # Hindi land record with father's name, English loan
+    p = rural("Narela", "77//5", 3, 4)
+    balwan = w.person("M", 0, "Balwan", "", "Singh", father="Hari Ram")
+    w.transfer(p, [balwan], D(1996, 5, 2), record_deed=False)
+    p["dlrc_force"] = {balwan: {"owner_name": "बलवान सिंह पुत्र हरि राम", "_tags": ["devanagari", "relation"]}}
+    w.charge(p, balwan, "Lotus Co-operative Bank", 1500000, D(2019, 10, 14),
+             force={"borrower_name": "BALWAN SINGH", "_tags": ["uppercase", "cross_script"]})
+    w.scenario(p, "Hindi land record",
+               "DLRC records the owner as 'बलवान सिंह पुत्र हरि राम' (son of Hari Ram). The English CERSAI loan "
+               "to BALWAN SINGH links by village and khasra plus the transliterated name.")
+    w.query("khasra", "Narela 77//5", [p], "Owner shown from a Hindi land record")
+
+    # Similar addresses: a loan address typo points at the neighbour's house
+    p = urban("Mayur Vihar Phase 1", "M-14")
+    other = urban("Mayur Vihar Phase 1", "M-41")
+    anil = w.person("M", 0, "Anil", "", "Saini")
+    w.transfer(p, [anil], D(2010, 7, 19), sellers=[w.person("F", 0)], consideration=5200000)
+    w.transfer(other, [w.person("F", 0, "Rekha", "", "Mehra")], D(2012, 3, 2), sellers=[w.person("M", 0)],
+               consideration=6100000)
+    w.charge(p, anil, "Kestrel Bank", 3000000, D(2010, 8, 20), satisfied=D(2018, 8, 1))
+    w.charge(p, anil, "Banyan Housing Finance", 2500000, D(2019, 1, 15), satisfied=D(2024, 1, 10),
+             expect={"CERSAI": "review"},
+             force={"asset_address": "HOUSE NO M-41, MAYUR VIHAR PHASE 1, DELHI 110091",
+                    "_tags": ["uppercase", "wrong_house_number"]})
+    w.scenario(p, "Loan address points to the neighbour",
+               "Anil Saini owns M-14; one of his loans gives M-41, owned by someone else. The engine must not link "
+               "it to M-41: it goes to review, suggesting M-14.")
+    w.query("address", "M-41, Mayur Vihar Phase 1", [other], "Must not show Anil Saini's loan")
+
+    # Namesakes in one locality, vague loan address
+    p = urban("Dwarka Sector 12", "D-5")
+    p2 = urban("Dwarka Sector 12", "F-9")
+    a1 = w.person("M", 0, "Amit", "", "Sharma", father="Om Prakash Sharma")
+    a2 = w.person("M", 0, "Amit", "", "Sharma", father="Suresh Chand Sharma")
+    w.transfer(p, [a1], D(2012, 4, 9), sellers=[w.person("M", 0)], consideration=7600000)
+    w.transfer(p2, [a2], D(2014, 11, 21), sellers=[w.person("F", 0)], consideration=8200000)
+    w.charge(p, a1, "Peacock Capital", 4000000, D(2020, 6, 30), vague=True,
+             force={"borrower_name": "AMIT SHARMA", "_tags": ["uppercase", "vague", "namesake"]})
+    w.scenario(p, "Two Amit Sharmas, one vague loan",
+               "Two different Amit Sharmas own houses in Dwarka Sector 12. A loan with only 'DWARKA SECTOR 12' as its "
+               "address can't be assigned: review, with both properties as candidates.")
+    w.scenario(p2, "Two Amit Sharmas (2 of 2)", "See previous row.")
+
+    # Incomplete address: number without block letter
+    p = urban("Pitampura", "C-77")
+    nisha = w.person("F", 0, "Nisha", "", "Bhatia")
+    w.transfer(p, [nisha], D(2015, 9, 1), sellers=[w.person("M", 0)], consideration=9800000)
+    w.charge(p, nisha, "Kestrel Bank", 5000000, D(2015, 10, 5), expect={"CERSAI": "review"},
+             force={"asset_address": "77, PITAMPURA, DELHI 110034", "_tags": ["uppercase", "incomplete_address"]})
+    w.scenario(p, "House number without its block",
+               "The loan address is '77, PITAMPURA': the block letter is missing. Review, suggesting C-77, "
+               "never an automatic link.")
+
+    # Conflicting dates: loan registered long before the borrower bought the house
+    p = urban("Model Town", "H-77")
+    kiran = w.person("F", 2, "Kiran", "", "Sethi")
+    w.transfer(p, [w.person("M", 0)], D(2005, 2, 11), sellers=[w.person("M", 0)], consideration=6400000)
+    w.transfer(p, [kiran], D(2020, 5, 4), consideration=21000000)
+    w.charge(p, kiran, "Sapphire Bank", 9000000, D(2019, 1, 10), expect={"CERSAI": "review"},
+             force={"_tags": ["loan_before_purchase"]})
+    w.scenario(p, "Loan dated before the purchase",
+               "CERSAI has a loan by Kiran Sethi on H-77 dated 16 months before she bought it. The dates conflict, "
+               "so it goes to review instead of an automatic link.")
+
+    # Conflicting dates in the land record: mutation before the sale deed
+    p = rural("Alipur", "12//7", 5, 2)
+    w.transfer(p, [w.person("M", 0)], D(1999, 1, 20), record_deed=False)
+    w.transfer(p, [w.person("M", 0)], D(2021, 3, 10), consideration=22000000)
+    p["periods"][-1]["mutation_date"] = D(2020, 11, 2)
+    w.scenario(p, "Mutation before the sale",
+               "DLRC records the buyer from November 2020, but the sale deed is dated March 2021. "
+               "Flag: ownership_date_conflict. Neither record is changed or auto-resolved.")
+
+    # Partial khasra number in a deed
+    p = rural("Bawana", "45//18", 2, 0)
+    w.transfer(p, [w.person("M", 0)], D(1990, 6, 6), record_deed=False)
+    w.transfer(p, [w.person("M", 0)], D(2022, 8, 17), consideration=9000000, expect="review",
+               force={"property_description": "Agricultural land, Khasra No. 45, Village Bawana, Delhi",
+                      "_tags": ["partial_khasra_number"]})
+    w.scenario(p, "Khasra number without its killa",
+               "The deed says 'Khasra No. 45, Village Bawana'. Bawana has 45//12 and 45//18, so the deed goes to "
+               "review instead of being attached to either.")
+
+    # Same loan, dates differ across registries, plus a genuine second loan
+    p = urban("Okhla Industrial Area Phase 2", "Plot 222")
+    morni = w.company("Morni Hills Packaging")
+    w.transfer(p, [morni], D(2013, 5, 6), sellers=[w.person("M", 0)], consideration=61000000)
+    w.charge(p, morni, "Kestrel Bank", 30000000, D(2018, 4, 2), in_mca=True, mca_created=D(2018, 4, 21))
+    w.charge(p, morni, "Sapphire Bank", 12000000, D(2022, 9, 12), in_mca=True)
+    w.scenario(p, "One loan filed twice, a second loan once",
+               "The Kestrel Bank loan is in CERSAI (2 Apr 2018) and MCA21 (21 Apr 2018): one loan, shown once. "
+               "The 2022 Sapphire Bank loan is a different loan and must not be merged into it.")
+
+    # Missing registration number (rejected) and an address that is only "NEW DELHI"
+    w.broken_doris.append({"copy_of": w.props[0]["deeds"][0]["reg_no"], "property_id": w.props[0]["property_id"],
+                           "changes": {"registration_no": ""}, "tags": ["missing_registration_no", "duplicate"],
+                           "scenario": w.scenario(None, "Deed without a registration number",
+                                                  "A second copy of the C-118 Rohini deed arrives with no registration "
+                                                  "number. Schema validation rejects it; nothing is linked or guessed.")})
+    p = urban("Vasant Kunj Sector C", "T-9")
+    farhan = w.person("M", 1, "Farhan", "", "Qureshi")
+    w.transfer(p, [farhan], D(2017, 12, 12), sellers=[w.person("F", 0)], consideration=15500000)
+    w.charge(p, farhan, "Peacock Capital", 6000000, D(2021, 2, 3), expect={"CERSAI": "review"},
+             force={"asset_address": "NEW DELHI", "borrower_name": "FARHAN KURESHI",
+                    "_tags": ["uppercase", "surname_spelling", "no_address"]})
+    w.scenario(p, "Address is just 'NEW DELHI'",
+               "The loan has no usable address. The borrower owned only T-9 on the loan date, so it is suggested "
+               "for review, not linked automatically.")
+
+    w.orphans[0]["scenario"] = w.scenario(None, "Loan on a property we don't hold",
+                                          "A loan on Z-999 Vasant Kunj: no such property in any registry. "
+                                          "Must stay unmatched.")
 
 
 # ---------------------------------------------------------------- bulk background data
@@ -552,6 +704,8 @@ def bulk_urban(w):
     maybe_loan(w, p, buyers, d0, cons, is_co)
     if r.random() < 0.35:
         d1 = rand_date(r, d0 + timedelta(days=700), TODAY - timedelta(days=30))
+        for c in p["charges"]:  # a seller can't take a new loan on the house after selling it
+            c["created"] = min(c["created"], d1 - timedelta(days=90))
         for c in p["charges"]:  # most sellers close their loan before selling
             if (c["satisfied"] is None or c["satisfied"] > d1) and r.random() < 0.9:
                 c["satisfied"] = rand_date(r, max(c["created"] + timedelta(days=30), d1 - timedelta(days=120)),
@@ -615,6 +769,11 @@ def compute_flags(w, p):
                 flags.append(("owner_mismatch", "high",
                               f"Deed {last['deed']} transferred to {', '.join(map(name, last['owners']))}; "
                               f"DLRC still records {', '.join(map(name, recorded['owners']))}"))
+        for x in p["periods"]:
+            if x["deed"] and x["mutated"] and not x["partial"] and x.get("mutation_date") and x["mutation_date"] < x["from"]:
+                flags.append(("ownership_date_conflict", "high",
+                              f"DLRC mutation dated {fmt(x['mutation_date'], 'iso')} precedes deed {x['deed']} "
+                              f"dated {fmt(x['from'], 'iso')}"))
     active = [c for c in p["charges"] if is_active(c)]
     if len(active) > 1:
         flags.append(("multiple_active_charges", "medium",
@@ -653,11 +812,27 @@ def write_csv(path, rows, fields):
 
 
 def emit(w, out):
-    r = random.Random(SEED + 1)  # separate stream so noise doesn't shift the world
+    r = random.Random(w.seed + 1)  # separate stream so noise doesn't shift the world
     doris, dlrc, cersai, mca, matches = [], [], [], [], []
     si_seq, asset_seq, mca_seq = 0, 0, 0
 
-    for p in w.props:
+    def emit_orphans():
+        nonlocal si_seq, asset_seq
+        for o in w.orphans:
+            si_seq += 1
+            asset_seq += 1
+            ref = f"4000{si_seq + 10000:08d}"
+            row = {"security_interest_id": ref, "asset_id": f"2000{asset_seq + 50000:08d}",
+                   "borrower_name": o["borrower_name"], "borrower_type": o["borrower_type"],
+                   "secured_creditor": o["secured_creditor"], "amount_secured_inr": inr_commas(o["amount"]),
+                   "date_of_creation": fmt(o["created"], "cersai"), "date_of_satisfaction": "",
+                   "status": "ACTIVE", "asset_type": o["asset_type"], "asset_address": o["asset_address"]}
+            cersai.append(row)
+            matches.append(("CERSAI", ref, "NONE", "unmatched", ["no_such_property"], row, o["scenario"]))
+
+    for i, p in enumerate(w.props):
+        if i == w.validation_start:  # keep earlier record IDs stable when scenarios are added
+            emit_orphans()
         a = p["addr"]
         for d in p["deeds"]:
             tags = []
@@ -679,19 +854,21 @@ def emit(w, out):
                    "consideration_inr": d["consideration"] if d["consideration"] is not None else ""}
             apply_force(row, tags, d["force"])
             doris.append(row)
-            matches.append(("DORIS", d["reg_no"], p["property_id"], "auto", tags))
+            matches.append(("DORIS", row["registration_no"], p["property_id"], d["expect"] or "auto", tags, row))
 
         if p["area_type"] == "rural":
             rec = [x for x in p["periods"] if x["mutated"]][-1]
             for i, (pid, share) in enumerate(zip(rec["owners"], rec["shares"])):
                 s, tags = render_party(w, pid, r, "DLRC")
                 ref = f"ROR-{a['village'][:3].upper()}-{a['khewat']:03d}-{i + 1}"
-                dlrc.append({"record_id": ref, "village": a["village"], "district": a["district"],
-                             "khewat_no": a["khewat"], "khatoni_no": a["khatoni"], "khasra_no": a["khasra"],
-                             "area_bigha_biswa": f"{a['bigha']}-{a['biswa']}", "owner_name": s,
-                             "share": frac(share), "mutation_no": rec["mutation_no"],
-                             "mutation_date": fmt(rec["mutation_date"], "dlrc"), "land_use": "Agricultural"})
-                matches.append(("DLRC", ref, p["property_id"], "auto", tags))
+                row = {"record_id": ref, "village": a["village"], "district": a["district"],
+                       "khewat_no": a["khewat"], "khatoni_no": a["khatoni"], "khasra_no": a["khasra"],
+                       "area_bigha_biswa": f"{a['bigha']}-{a['biswa']}", "owner_name": s,
+                       "share": frac(share), "mutation_no": rec["mutation_no"],
+                       "mutation_date": fmt(rec["mutation_date"], "dlrc"), "land_use": "Agricultural"}
+                apply_force(row, tags, p.get("dlrc_force", {}).get(pid, {}))
+                dlrc.append(row)
+                matches.append(("DLRC", ref, p["property_id"], "auto", tags, row))
 
         for c in p["charges"]:
             status_closed = c["satisfied"] is not None and c["satisfied"] <= TODAY
@@ -719,7 +896,7 @@ def emit(w, out):
                 apply_force(row, tags, c["force"])
                 cersai.append(row)
                 matches.append(("CERSAI", c["cersai_ref"], p["property_id"],
-                                "review" if "vague" in tags else "auto", tags))
+                                c["expect"].get("CERSAI") or ("review" if "vague" in tags else "auto"), tags, row))
             if c["in_mca"]:
                 mca_seq += 1
                 c["mca_ref"] = f"1009{mca_seq + 20000:05d}"
@@ -731,27 +908,35 @@ def emit(w, out):
                     part = f"Equitable mortgage of immovable property at {addr}"
                 else:
                     tags = ["no_property_details"]
-                mca.append({"cin": co["cin"], "company_name": f"{co['base']} PRIVATE LIMITED".upper(),
-                            "charge_id": c["mca_ref"], "charge_holder": lender_variant(c["lender"], r),
-                            "amount_inr": c["mca_amount"], "date_of_creation": fmt(c["created"], "mca"),
-                            "date_of_satisfaction": fmt(c["satisfied"] if status_closed else None, "mca"),
-                            "status": "Closed" if status_closed else "Open", "property_particulars": part})
+                row = {"cin": co["cin"], "company_name": f"{co['base']} PRIVATE LIMITED".upper(),
+                       "charge_id": c["mca_ref"], "charge_holder": lender_variant(c["lender"], r),
+                       "amount_inr": c["mca_amount"], "date_of_creation": fmt(c["mca_created"], "mca"),
+                       "date_of_satisfaction": fmt(c["satisfied"] if status_closed else None, "mca"),
+                       "status": "Closed" if status_closed else "Open", "property_particulars": part}
+                apply_force(row, tags, c["mca_force"])
+                if c["mca_created"] != c["created"]:
+                    tags.append("date_differs_across_registries")
+                mca.append(row)
                 matches.append(("MCA21", c["mca_ref"], p["property_id"],
-                                "auto" if part else "review", tags))
+                                c["expect"].get("MCA21") or ("auto" if part else "review"), tags, row))
 
-    for o in w.orphans:
-        si_seq += 1
-        asset_seq += 1
-        ref = f"4000{si_seq + 10000:08d}"
-        cersai.append({"security_interest_id": ref, "asset_id": f"2000{asset_seq + 50000:08d}",
-                       "borrower_name": o["borrower_name"], "borrower_type": o["borrower_type"],
-                       "secured_creditor": o["secured_creditor"], "amount_secured_inr": inr_commas(o["amount"]),
-                       "date_of_creation": fmt(o["created"], "cersai"), "date_of_satisfaction": "",
-                       "status": "ACTIVE", "asset_type": o["asset_type"], "asset_address": o["asset_address"]})
-        matches.append(("CERSAI", ref, "NONE", "unmatched", ["no_such_property"]))
+    if w.validation_start >= len(w.props):
+        emit_orphans()
+
+    # Deliberately broken copies of real records: schema validation must reject them.
+    for dup in w.broken_doris:
+        src_row = next(m[5] for m in matches if m[0] == "DORIS" and m[1] == dup["copy_of"])
+        row = {**src_row, **dup["changes"]}
+        doris.append(row)
+        matches.append(("DORIS", row["registration_no"], dup["property_id"], "rejected", dup["tags"], row,
+                        dup["scenario"]))
 
     for rows in (doris, dlrc, cersai, mca):
         r.shuffle(rows)  # source order must not leak which records belong together
+    position = {id(row): n for rows in (doris, dlrc, cersai, mca) for n, row in enumerate(rows, start=2)}
+    first_scenario = {}
+    for sid, pid, *_ in w.scenarios:
+        first_scenario.setdefault(pid, sid)
 
     src = out / "sources"
     write_csv(src / "doris_deeds.csv", doris, list(doris[0]))
@@ -762,9 +947,11 @@ def emit(w, out):
     # ---------------- answer key
     key = out / "answer_key"
     write_csv(key / "matches.csv",
-              [{"source": s, "source_ref": ref, "property_id": pid, "expected_status": st,
-                "matching_challenges": "|".join(sorted(set(t)))} for s, ref, pid, st, t in matches],
-              ["source", "source_ref", "property_id", "expected_status", "matching_challenges"])
+              [{"source": m[0], "source_ref": m[1], "row_number": position[id(m[5])], "property_id": m[2],
+                "expected_status": m[3], "scenario": (m[6] if len(m) > 6 else None) or first_scenario.get(m[2], ""),
+                "matching_challenges": "|".join(sorted(set(m[4])))} for m in matches],
+              ["source", "source_ref", "row_number", "property_id", "expected_status", "scenario",
+               "matching_challenges"])
 
     name = lambda pid: w.parties[pid]["name"]
     props_rows, flag_rows, charge_rows = [], [], []
@@ -809,16 +996,21 @@ def emit(w, out):
 
     return {"properties": len(w.props), "parties": len(w.parties), "doris": len(doris), "dlrc": len(dlrc),
             "cersai": len(cersai), "mca21": len(mca), "flags": len(flag_rows),
-            "review_or_unmatched": sum(1 for m in matches if m[3] != "auto")}
+            "expected_auto": sum(1 for m in matches if m[3] == "auto"),
+            "expected_review": sum(1 for m in matches if m[3] == "review"),
+            "expected_unmatched": sum(1 for m in matches if m[3] == "unmatched"),
+            "expected_rejected": sum(1 for m in matches if m[3] == "rejected")}
 
 
 def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "output"
     n_bulk = int(sys.argv[2]) if len(sys.argv) > 2 else 150
-    w = World(SEED)
+    seed = int(sys.argv[3]) if len(sys.argv) > 3 else SEED  # another seed = a held-out dataset
+    w = World(seed)
     handcrafted(w)
     for _ in range(n_bulk):
         (bulk_urban if w.r.random() < 0.7 else bulk_rural)(w)
+    validation_scenarios(w)  # after the bulk data, so adding scenarios never reshuffles it
     for p in w.props:  # loans closed before CERSAI went live were never registered there
         for c in p["charges"]:
             if c["satisfied"] is not None and c["satisfied"] <= CERSAI_START:

@@ -102,6 +102,33 @@ name, hackathon name, one sourced statistic, the ask, and a contact.
 
 ---
 
+### 2.5 Later milestones (4 December 2026)
+Sections 2.1 to 2.3 describe milestone 1. Since then:
+- **Connector framework:** see `docs/CONNECTORS.md`.
+  - Versioned, immutable source records.
+  - Transactional syncs with schema-change blocking, retries and a background worker.
+  - An admin Sources page.
+  - Still CSV only; no official access exists.
+- **Cost-efficient integration layer:** see `docs/INTEGRATIONS.md`.
+  - Central `config/integrations.toml`.
+  - Authorised API mode only with an authorisation reference.
+  - Paid-usage approval, quotas, budgets and usage tracking.
+  - Local open-source transliteration, OCR and PDF text.
+- **Matching validation (Milestone 2):** see `docs/MATCHING.md`.
+  - **Engine 2.0.0:** three outcomes (automatic, human review, unmatched), plus `rejected` for invalid records. Stricter rules:
+    - ownership on the loan date;
+    - PIN conflicts;
+    - addresses pointing at someone else's property;
+    - incomplete addresses;
+    - partial khasra numbers;
+    - a new `ownership_date_conflict` warning.
+  - **Evidence:** structured evidence stored for every decision and shown in the UI.
+  - **Versioned thresholds:** stored in the database. Editing the config file changes nothing until it's activated. Every changed decision goes to an append-only history with its cause.
+  - **Evaluation:** `property-check evaluate` scores precision, recall, F1, coverage, the confusion matrix, warnings, loan de-duplication and scenarios against the answer key.
+  - **Synthetic data:** expanded with 13 new hard scenarios.
+  - **Results (synthetic only):** 100% precision and recall on the demo set and three held-out synthetic sets. That proves consistency, not real-world accuracy.
+  - **Tests:** 161 pass.
+
 ## 3. What has to be improved to become a live, useful product
 
 Ordered by what blocks real users first.
@@ -109,7 +136,7 @@ Ordered by what blocks real users first.
 ### P0: blockers for any real use
 1. **Real data access.** There is no live connection to DORIS, DLRC, CERSAI or MCA21; only CSV connectors exist. Going live needs data-sharing agreements or official APIs/exports, plus a connector per source behind the existing interface (incremental sync, retries, schema-drift detection, source freshness shown on reports).
    - Unknowns to confirm: whether each portal offers an API, how CERSAI's paid search would work at volume, and whether the public MCA21 index exposes property details.
-2. **Validation on real records.** The 100% accuracy is on data we generated, so it proves little. Get an anonymised real sample, build a labelled evaluation set, measure precision and recall, and tune the thresholds. Never auto-link without measured precision.
+2. **Validation on real records.** The 100% accuracy is on data we generated, so it proves little. The evaluation framework, answer-key format and versioned thresholds now exist (`docs/MATCHING.md`). What's missing is an authorised, anonymised real sample labelled in the same format. Then measure, tune with `matching diff` and `activate`, and gate releases on `evaluate --min-precision`. Never auto-link without measured precision.
 3. **Legal and compliance.** DPDP Act 2023 obligations: purpose limitation, notice, retention and deletion, grievance officer, data processing agreements. The terms must say the report is not legal title verification. Decide who may search whom: should a citizen be able to search any person's name, or only a property? Secure the Revenue Department's agreement on use.
 4. **Production security.** HTTPS everywhere, two-factor login for officials and admins, single sign-on for government and bank users, per-IP rate limiting and bot protection on search, secrets in a secret manager, dependency and vulnerability scanning, and a third-party penetration test.
 5. **Hosting.** A managed PostgreSQL with backups and tested point-in-time restore, an environment in India (data residency to confirm), staging and production separation, CI/CD with tests on every change, and monitoring and alerting with error tracking.

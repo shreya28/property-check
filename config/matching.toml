@@ -1,0 +1,20 @@
+# Record-matching thresholds. Contains no secrets.
+#
+# Editing this file does NOT change any stored decision. The thresholds in force are the
+# configuration activated in the database. To change them:
+#   1. property-check evaluate --config config/matching.toml   (measure on the synthetic answer key)
+#   2. property-check matching diff                            (which stored decisions would change)
+#   3. property-check matching activate --note "why"           (record it; every changed decision is logged)
+# See docs/MATCHING.md.
+
+[matching]
+# Must equal the engine's ALGORITHM_VERSION; activation is refused otherwise.
+algorithm_version = "2.0.0"
+
+[thresholds]
+address_ok = 0.50            # address similarity needed to trust a link
+name_ok = 0.70               # borrower-vs-owner similarity needed for an automatic link
+name_strong = 0.85           # needed when the record has no usable address
+address_weight = 0.6         # share of confidence from the address; the rest from ownership
+same_charge_days = 31        # CERSAI and MCA21 records this close are treated as one loan
+ownership_grace_days = 30    # a loan registered up to this long before the sale deed still counts

@@ -178,8 +178,47 @@ class RecordLink(Base):
     status: Mapped[str] = mapped_column(String(10))
     confidence: Mapped[float] = mapped_column(Float)
     reason: Mapped[str] = mapped_column(Text)
-    details: Mapped[dict] = mapped_column(default=dict)  # candidates, original suggestion, rejected suggestion
+    details: Mapped[dict] = mapped_column(default=dict)  # evidence, candidates, original/rejected suggestion
+    algorithm_version: Mapped[str] = mapped_column(String(16), default="")
+    config_id: Mapped[int | None] = mapped_column(ForeignKey("matching_configs.id"))
+    source_version: Mapped[int | None] = mapped_column(Integer)   # version of the source record decided on
     __table_args__ = (CheckConstraint(_in("status", LINK_STATUSES), name="ck_record_links_status"),)
+
+
+class MatchingConfigRow(Base):
+    """An activated set of matching thresholds. Immutable except for deactivation (DB trigger)."""
+    __tablename__ = "matching_configs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    algorithm_version: Mapped[str] = mapped_column(String(16))
+    thresholds: Mapped[dict]
+    config_hash: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str] = mapped_column(Text, default="")
+    activated_by: Mapped[str] = mapped_column(String(120), default="")
+    activated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+DECISION_CAUSES = ("baseline", "new_record", "source_changed", "related_record_changed", "config_activated",
+                   "review_decision", "record_removed")
+
+
+class MatchDecisionHistory(Base):
+    """Append-only (DB trigger): every change to a record's matching outcome, with its evidence."""
+    __tablename__ = "match_decision_history"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    source: Mapped[str] = mapped_column(String(16))
+    source_ref: Mapped[str] = mapped_column(String(64))
+    cause: Mapped[str] = mapped_column(String(32))
+    old_status: Mapped[str | None] = mapped_column(String(10))
+    new_status: Mapped[str | None] = mapped_column(String(10))
+    old_property: Mapped[str | None] = mapped_column(String(16))
+    new_property: Mapped[str | None] = mapped_column(String(16))
+    algorithm_version: Mapped[str] = mapped_column(String(16))
+    config_id: Mapped[int] = mapped_column(ForeignKey("matching_configs.id"))
+    source_version: Mapped[int | None] = mapped_column(Integer)
+    evidence: Mapped[dict] = mapped_column(default=dict)
+    __table_args__ = (CheckConstraint(_in("cause", DECISION_CAUSES), name="ck_match_decision_history_cause"),)
 
 
 class Flag(Base):

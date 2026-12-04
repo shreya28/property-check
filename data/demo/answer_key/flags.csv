@@ -9,3 +9,6 @@ PROP-0071,owner_mismatch,high,"Deed 2013/SR-VI/1/002484 transferred to Javed Kha
 PROP-0108,charge_only_in_mca21,info,CHG-0062 is filed with MCA21 but not CERSAI
 PROP-0111,partial_khasra_sale,high,Plot sold out of khasra by deed 2018/SR-X/1/003273; DLRC still records Vikram Kumar Saini for the whole khasra
 PROP-0141,owner_mismatch,high,Deed 2016/SR-VI/1/003714 transferred to Joseph Mathew; DLRC still records Gurpreet Singh Sethi
+PROP-0160,sale_with_active_charge,high,Ravi Sharma transferred the property by 2013/SR-VIII/1/004120 on 2013-05-28 while CHG-0088 (Banyan Housing Finance) was unsatisfied
+PROP-0172,ownership_date_conflict,high,DLRC mutation dated 2020-11-02 precedes deed 2021/SR-IV/1/004456 dated 2021-03-10
+PROP-0174,multiple_active_charges,medium,"2 active charges: CHG-0097 (Kestrel Bank), CHG-0098 (Sapphire Bank)"

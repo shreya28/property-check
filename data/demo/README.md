@@ -5,9 +5,13 @@ khasra numbers, CINs and amounts are all generated. Locality and village names a
 real Delhi places, used only so the data reads realistically. No record matches a
 real property, and none should be presented as real government data.
 
-Totals: 163 properties, 327 parties, 166 DORIS deeds, 63 DLRC rows, 75 CERSAI
-records and 10 MCA21 charges. The first 13 properties are hand-built demo
-scenarios; the rest are seeded random background data.
+Totals: 175 properties, 350 parties, 179 DORIS deeds (one deliberately invalid), 66 DLRC
+rows, 85 CERSAI records and 12 MCA21 charges. The first 13 properties are hand-built
+demo scenarios, followed by seeded random background data, then the matching-validation
+scenarios (S14 onwards).
+
+Regenerate with `python3 -I tools/generate_demo_data.py data/demo` (seed 2026). Pass a
+third argument, a different seed, to produce a held-out dataset for evaluation.
 
 ## Folders
 
@@ -26,10 +30,15 @@ scenarios; the rest are seeded random background data.
 | `mca21_charges.csv` | MCA21 index of charges | Companies only, keyed by CIN. About half the rows have no property details, so they have to be linked through the company. **[verify]** whether the public MCA index exposes property details at all. |
 
 ### `answer_key/`
-- `matches.csv`: one row per source record, with the correct `property_id`, an `expected_status` (`auto`, `review` or `unmatched`), and `matching_challenges` tags that say what makes the record hard to match.
+- `matches.csv`: one row per source record:
+  - `source_ref` and `row_number`, its position in the source file, which identifies records without an ID;
+  - the correct `property_id`;
+  - an `expected_status`: `auto`, `review`, `unmatched`, or `rejected` for records that must fail validation;
+  - the `scenario` it belongs to;
+  - `matching_challenges` tags that say what makes the record hard to match.
 - `properties.csv`: the true current owners and shares, the owners according to DLRC, and the count and total of active loans.
 - `charges.csv`: each loan listed once, with its CERSAI and MCA21 references. Eleven old loans appear in no source at all; that's a realistic blind spot.
-- `flags.csv`: the warnings your engine should raise: `owner_mismatch`, `partial_khasra_sale`, `sale_with_active_charge`, `multiple_active_charges`, `charge_amount_mismatch`, `charge_only_in_mca21`.
+- `flags.csv`: the warnings your engine should raise: `owner_mismatch`, `partial_khasra_sale`, `sale_with_active_charge`, `multiple_active_charges`, `charge_amount_mismatch`, `charge_only_in_mca21`, `ownership_date_conflict`.
 - `parties.csv`: the true identity of every person and company, including father's name and CIN.
 
 ## Demo scenarios
@@ -48,14 +57,34 @@ scenarios; the rest are seeded random background data.
 | S11–12 | PROP-0011, PROP-0012 | Two different men named Sunil Kumar Yadav; **must not** be merged | `Sunil Kumar Yadav` |
 | S13 | PROP-0013 | Vague CERSAI address; should go to manual review | `Deepak Chaudhary` |
 
-There is also one CERSAI record (`VIKRAM SEHGAL`, Vasant Kunj `Z-999`) that matches no
-property. It should end up as unmatched, not be forced onto the nearest guess.
+### Matching-validation scenarios
+These deliberately test what a careful matcher must **not** do automatically.
+
+| # | What it tests | Expected |
+|---|---|---|
+| S14 | Deed buyer in Devanagari (`मीरा जोशी`), loan in English | Both linked automatically, after transliteration |
+| S15 | Land record owner in Devanagari with father's name (`बलवान सिंह पुत्र हरि राम`) | Linked automatically |
+| S16 | A loan's address is the neighbour's house (M-41, not M-14) | Review, suggesting M-14; never linked to M-41 |
+| S17–18 | Two different Amit Sharmas in Dwarka Sector 12; loan address is only the locality | Review with both candidates |
+| S19 | Loan address `77, PITAMPURA`: block letter missing | Review, suggesting C-77 |
+| S20 | Loan dated 16 months before the borrower bought the house | Review (conflicting dates) |
+| S21 | Land record mutation dated before the sale deed | `ownership_date_conflict` warning; nothing auto-resolved |
+| S22 | Deed says `Khasra No. 45, Village Bawana`: no killa number | Review; not attached to 45//12 or 45//18 |
+| S23 | One loan in CERSAI and MCA21 with dates 19 days apart, plus a second, different loan | Shown as two loans, not one or three |
+| S24 | Copy of the C-118 deed with no registration number | Rejected at import |
+| S25 | Loan address is just `NEW DELHI` | Review, suggesting the borrower's only property |
+| S26 | Loan on `Z-999` Vasant Kunj, which exists in no registry | Unmatched |
 
 ## Scoring your matcher
-Compare your links against `answer_key/matches.csv`:
-- **Precision**: of the records you auto-linked, how many went to the right property?
-- **Recall**: of the records marked `auto`, how many did you link correctly?
-- **Review routing**: did the `review` and `unmatched` records stay out of auto-linking?
+`property-check evaluate --data data/demo` scores the engine against `answer_key/` and writes
+`reports/evaluation.md` and `.json`. It reports:
+- **Linking:** precision, recall and F1.
+- **Volumes:** automatic coverage, review and unmatched volume.
+- **Confusion matrix:** expected × engine outcome.
+- **Per source and per scenario:** pass/fail results.
+- **Warnings and loans:** warnings and loan de-duplication.
+
+See `docs/MATCHING.md`.
 
 Wrong links are worse than missed ones. A wrong link hides a loan or credits the wrong owner.
 

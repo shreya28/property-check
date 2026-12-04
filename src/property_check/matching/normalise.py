@@ -93,6 +93,27 @@ def parse_urban(raw):
     return house, locality_tokens(s), pin
 
 
+PARTIAL_KHASRA_RE = re.compile(r"\b(?:KHASRA|KH\.?)\s*NO\.?\s*(\d+)\b(?!\s*/)")
+HOUSE_DIGITS_RE = re.compile(r"(?<![\d/-])(\d{1,4})(?![\d/-])")
+
+
+def parse_partial_khasra(raw):
+    """'Khasra No. 45, Village Bawana' (rectangle given, killa missing) -> ('BAWANA', '45'); else None."""
+    s = (raw or "").upper()
+    if KHASRA_RE.search(s):
+        return None
+    k, v = PARTIAL_KHASRA_RE.search(s), VILLAGE_RE.search(s)
+    return (v.group(1), str(int(k.group(1)))) if k and v else None
+
+
+def house_digits(raw):
+    """A bare house number in an address with no block letter, e.g. '77, PITAMPURA' -> '77'."""
+    s = PIN_RE.sub(" ", (raw or "").upper())
+    s = re.sub(r"\b(?:SECTOR|SEC|PHASE|PH)\s*[-.]?\s*\w{1,3}\b", " ", s)
+    m = HOUSE_DIGITS_RE.search(s)
+    return m.group(1) if m else None
+
+
 def parse_rural(raw):
     """Return (village, khasra, is_partial) if the text describes a khasra, else None."""
     s = (raw or "").upper()
@@ -105,7 +126,8 @@ def parse_rural(raw):
 
 # ------------------------------------------------------------------ people
 HONORIFICS = {"SHRI", "SH", "SMT", "MR", "MRS", "MS", "DR"}
-RELATION_RE = re.compile(r"\s+(?:S|D|W|C)/O\s+(.*)$")
+# "S/o", "D/o", "W/o", "C/o", and transliterated Hindi पुत्र / पुत्री / पत्नी (son, daughter, wife of)
+RELATION_RE = re.compile(r"\s+(?:(?:S|D|W|C)/O|PUTRA?|PUTRI|PATNI)\s+(.*)$")
 _PHONETIC = [("Q", "K"), ("PH", "F"), ("W", "V"), ("Z", "J"), ("OU", "AU"), ("OO", "U"),
              ("EE", "I"), ("AI", "E"), ("SH", "S")]
 

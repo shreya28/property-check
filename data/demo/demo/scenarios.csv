@@ -12,3 +12,16 @@ S10,PROP-0010,Joint owners by gift,"Father gifted the house to two children, 50/
 S11,PROP-0011,"Same name, different people (1 of 2)",Two unrelated men named Sunil Kumar Yadav. The matcher must NOT merge them; address and father's name separate them.
 S12,PROP-0012,"Same name, different people (2 of 2)",See previous row.
 S13,PROP-0013,Low-confidence match,"The CERSAI record has only 'SAKET, NEW DELHI' as the address. Should land in the manual review queue, not auto-link."
+S14,PROP-0164,"Hindi deed, English loan",The deed names the buyer in Devanagari (मीरा जोशी); CERSAI has MEERA JOSHI. Transliteration lets the matcher link them automatically.
+S15,PROP-0165,Hindi land record,DLRC records the owner as 'बलवान सिंह पुत्र हरि राम' (son of Hari Ram). The English CERSAI loan to BALWAN SINGH links by village and khasra plus the transliterated name.
+S16,PROP-0166,Loan address points to the neighbour,"Anil Saini owns M-14; one of his loans gives M-41, owned by someone else. The engine must not link it to M-41: it goes to review, suggesting M-14."
+S17,PROP-0168,"Two Amit Sharmas, one vague loan","Two different Amit Sharmas own houses in Dwarka Sector 12. A loan with only 'DWARKA SECTOR 12' as its address can't be assigned: review, with both properties as candidates."
+S18,PROP-0169,Two Amit Sharmas (2 of 2),See previous row.
+S19,PROP-0170,House number without its block,"The loan address is '77, PITAMPURA': the block letter is missing. Review, suggesting C-77, never an automatic link."
+S20,PROP-0171,Loan dated before the purchase,"CERSAI has a loan by Kiran Sethi on H-77 dated 16 months before she bought it. The dates conflict, so it goes to review instead of an automatic link."
+S21,PROP-0172,Mutation before the sale,"DLRC records the buyer from November 2020, but the sale deed is dated March 2021. Flag: ownership_date_conflict. Neither record is changed or auto-resolved."
+S22,PROP-0173,Khasra number without its killa,"The deed says 'Khasra No. 45, Village Bawana'. Bawana has 45//12 and 45//18, so the deed goes to review instead of being attached to either."
+S23,PROP-0174,"One loan filed twice, a second loan once","The Kestrel Bank loan is in CERSAI (2 Apr 2018) and MCA21 (21 Apr 2018): one loan, shown once. The 2022 Sapphire Bank loan is a different loan and must not be merged into it."
+S24,NONE,Deed without a registration number,A second copy of the C-118 Rohini deed arrives with no registration number. Schema validation rejects it; nothing is linked or guessed.
+S25,PROP-0175,Address is just 'NEW DELHI',"The loan has no usable address. The borrower owned only T-9 on the loan date, so it is suggested for review, not linked automatically."
+S26,NONE,Loan on a property we don't hold,A loan on Z-999 Vasant Kunj: no such property in any registry. Must stay unmatched.

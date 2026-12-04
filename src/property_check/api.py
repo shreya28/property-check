@@ -196,6 +196,8 @@ def create_app() -> FastAPI:
                 "rejected_suggestion": ref(by_pub.get(det.get("rejected_pid"))),
                 "candidates": [ref(by_pub.get(c)) for c in det.get("candidates") or [] if by_pub.get(c)],
                 "original_reason": (det.get("original") or {}).get("reason"),
+                "evidence": det.get("evidence"), "algorithm_version": l.algorithm_version,
+                "config_id": l.config_id,
                 "decision": latest.get((l.source, l.source_ref)),
                 "record": payloads.get((l.source, l.source_ref), {})})
         return {"items": items}
@@ -210,8 +212,12 @@ def create_app() -> FastAPI:
         db.add(d)
         db.flush()
         try:
-            pipeline.recompute(db, strict_decision_id=d.id)
+            pipeline.recompute(db, strict_decision_id=d.id, cause="review_decision",
+                               cause_keys={(body.source, body.ref)})
         except pipeline.DecisionError as e:
+            db.rollback()
+            raise HTTPException(409, str(e))
+        except pipeline.MatchingVersionError as e:
             db.rollback()
             raise HTTPException(409, str(e))
         link = db.get(RecordLink, (body.source, body.ref))
@@ -236,7 +242,8 @@ def create_app() -> FastAPI:
     @app.get("/api/admin/sources")
     def sources_overview(p: Principal = Depends(require_roles("admin")), db: Session = Depends(get_db)):
         from . import processing
-        return {**sync.overview(db), "processing": processing.overview()}
+        return {**sync.overview(db), "processing": processing.overview(),
+                "matching": pipeline.matching_overview(db)}
 
     @app.get("/api/admin/sources/{source}/runs/{run_id}/rejections")
     def run_rejections(source: str, run_id: int, p: Principal = Depends(require_roles("admin")),

@@ -240,3 +240,12 @@ details[open] summary { margin-bottom: 12px; }
 @media (max-width: 760px) { .facts-grid { grid-template-columns: 1fr 1fr; } }
 .usage { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 8px; }
 .usage p { margin: 0 0 6px; }
+
+/* matching evidence */
+.evidence { margin: 8px 0 0; font-size: .86rem; }
+.evidence summary { cursor: pointer; color: var(--text-2); font-weight: 600; }
+.evidence .reasons { margin: 6px 0; padding-left: 18px; }
+.evidence table.signals td, .evidence table.signals th { font-size: .82rem; }
+.callout { padding: 10px 12px; border-radius: 8px; margin: 8px 0; font-size: .9rem; }
+.callout.high { background: var(--high-bg); border: 1px solid var(--high-border); color: var(--high); }
+.callout.medium { background: var(--medium-bg); border: 1px solid var(--medium-border); color: var(--medium); }
