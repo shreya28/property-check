@@ -16,7 +16,7 @@ from property_check.connectors.http_connector import HttpJsonConnector
 from property_check.connectors.schemas import Field, SourceSchema
 from property_check.integrations import IntegrationConfigError, load_file, processing_config, source_integration
 from property_check.models import ApiUsage, SourceStatus
-from property_check.processing import (PrivacyError, ProviderInfo, ProviderUnavailable, check_privacy, get_provider,
+from property_check.processing import (PrivacyError, ProviderInfo, check_privacy, get_provider,
                                        prepare_row, register_provider)
 from property_check.processing.base import Provider
 from property_check.processing.documents import PypdfLocalText

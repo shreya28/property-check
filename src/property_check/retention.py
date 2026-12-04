@@ -185,6 +185,12 @@ def run(session: Session, policy: Policy, policy_version: int, *, execute: bool,
                 model = AuditEntry if cat.audit_actions else UploadedDocument
                 full = [{c.name: getattr(r, c.name) for c in model.__table__.columns}
                         for r in session.scalars(select(model).where(model.id.in_(ids)).order_by(model.id))]
+                if model is UploadedDocument:   # documents in object storage are archived with their bytes
+                    from . import docstore
+                    for r, rowobj in zip(full, session.scalars(select(model).where(model.id.in_(ids))
+                                                                  .order_by(model.id))):
+                        if r.get("content") is None and r.get("storage_key"):
+                            r["content"] = docstore.get(rowobj)
                 item["archive"] = write_archive(row.id, key, full)
             if cat.audit_actions:
                 res = session.execute(
@@ -194,8 +200,15 @@ def run(session: Session, policy: Policy, policy_version: int, *, execute: bool,
                     .execution_options(synchronize_session=False))
             else:
                 from sqlalchemy import delete
+                keys = list(session.scalars(select(UploadedDocument.storage_key)
+                                            .where(UploadedDocument.id.in_(ids), UploadedDocument.storage_key.isnot(None))))
                 res = session.execute(delete(UploadedDocument).where(UploadedDocument.id.in_(ids))
                                       .execution_options(synchronize_session=False))
+                if keys:   # remove the stored objects only once the row deletion has committed
+                    from sqlalchemy import event
+
+                    from . import docstore
+                    event.listen(session, "after_commit", lambda _s, k=keys: docstore.delete_keys(k), once=True)
             item["done"] = res.rowcount
         session.execute(text("SELECT set_config('pc.redaction', '', true)"))
     row.results = results

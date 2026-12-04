@@ -29,7 +29,7 @@ def good(ref, name="Alpha", amount="1,00,000"):
 def fake(tmp_path, database, monkeypatch):
     """A throwaway source with its own CSV folder, registered for one test."""
     name = "T" + uuid.uuid4().hex[:8].upper()
-    spec = registry.register(registry.SourceSpec(
+    registry.register(registry.SourceSpec(
         source=name, title=f"Test {name}", schema=SourceSchema(name, key="ref", fields=SCHEMA_FIELDS),
         feeds=None, csv_file="fake.csv", permissions="none (test)"))
     (tmp_path / "sources").mkdir()

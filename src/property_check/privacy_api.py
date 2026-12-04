@@ -229,7 +229,8 @@ def register(app: FastAPI) -> None:
         except privacy.PrivacyError as e:
             _err(e)
         db.commit()
-        return Response(doc.content, media_type=doc.content_type, headers={
+        from . import docstore
+        return Response(docstore.get(doc), media_type=doc.content_type, headers={
             "Content-Disposition": f'attachment; filename="{doc.filename}"', "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "sandbox; default-src 'none'"})
 

@@ -17,8 +17,7 @@ from sqlalchemy.exc import DBAPIError
 
 from property_check import db, governance, retention
 from property_check.api import create_app
-from property_check.models import (AuditEntry, GovernancePolicy, PrivacyRequest, SourceRecord, UploadedDocument,
-                                   User, UserSession)
+from property_check.models import (AuditEntry, GovernancePolicy, PrivacyRequest, SourceRecord, User, UserSession)
 
 from .conftest import login
 

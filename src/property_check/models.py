@@ -1,6 +1,8 @@
 """
 Database tables.
 
+Operations (migration 0007, see docs/DEPLOYMENT.md):
+  worker_heartbeats, ops_alerts; uploaded_documents.storage_key (object storage)
 Security (migration 0006, see docs/SECURITY.md):
   user_mfa, mfa_recovery_codes, login_challenges, rate_counters, user_identities; session metadata
 Source of truth (never rewritten by the pipeline):
@@ -433,8 +435,11 @@ class UploadedDocument(Base):
     content_type: Mapped[str] = mapped_column(String(40))
     size: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64))
-    content: Mapped[bytes] = mapped_column(LargeBinary)
+    # Exactly one of these: the bytes in the database, or a key in object storage (docstore.py).
+    content: Mapped[bytes | None] = mapped_column(LargeBinary)
+    storage_key: Mapped[str | None] = mapped_column(String(200))
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (CheckConstraint("(content IS NULL) <> (storage_key IS NULL)", name="ck_uploaded_documents_store"),)
 
 
 INCIDENT_SEVERITIES = ("low", "medium", "high", "critical")
@@ -529,3 +534,29 @@ class ApiUsage(Base):
     cost_paise: Mapped[int] = mapped_column(BigInteger, default=0)
     last_call_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (UniqueConstraint("provider", "period", name="uq_api_usage_period"),)
+
+
+class WorkerHeartbeat(Base):
+    """A background worker checking in. Stale heartbeats raise an alert."""
+    __tablename__ = "worker_heartbeats"
+    name: Mapped[str] = mapped_column(String(120), primary_key=True)     # host:pid:role
+    role: Mapped[str] = mapped_column(String(32))                        # sync-worker | backup
+    release: Mapped[str] = mapped_column(String(64), default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_beat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    jobs_done: Mapped[int] = mapped_column(Integer, default=0)
+    jobs_failed: Mapped[int] = mapped_column(Integer, default=0)
+    last_job_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OpsAlert(Base):
+    """Operational alerts, de-duplicated by key. Messages hold counts and source names only."""
+    __tablename__ = "ops_alerts"
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    severity: Mapped[str] = mapped_column(String(12))
+    message: Mapped[str] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("severity IN ('warning', 'critical')", name="ck_ops_alerts_severity"),)

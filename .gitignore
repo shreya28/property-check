@@ -11,3 +11,13 @@ reports/
 
 # encrypted retention archives (property-check privacy retention)
 archives/
+
+# database backups (property-check backup); never commit
+backups/
+backups-test/
+*.dump
+*.dump.enc
+
+# deployment secrets and state (deploy/*.env.example is the committed template)
+deploy/*.env
+deploy/state/

@@ -127,7 +127,8 @@ Every secret is read through `secretstore`, in this order:
 1. environment variable `NAME`
 2. file named by `NAME_FILE` (Docker secrets, Vault Agent templates)
 3. `PC_SECRETS_DIR/<name in lower case>` (Kubernetes secret volumes, AWS / GCP / Azure secrets CSI drivers)
-4. `.env` (development only; gitignored and excluded from the Docker image)
+4. `.env` (development and testing only; never read in staging or production; gitignored and excluded from the
+   Docker image)
 
 | Secret | Purpose |
 |---|---|
@@ -135,6 +136,13 @@ Every secret is read through `secretstore`, in this order:
 | `PC_MFA_ENCRYPTION_KEYS` | Fernet keys for two-factor secrets, newest first, comma-separated |
 | `PC_ARCHIVE_KEY` | Fernet key for encrypted retention archives (milestone 3) |
 | `PC_SSO_<ID>_CLIENT_SECRET` | Per identity provider, only if SSO is used |
+| `PC_BACKUP_KEY` | Fernet key(s) that encrypt database backups, newest first (milestone 5). Required in staging and production |
+| `PC_MIGRATION_DATABASE_URL` | Schema-owner connection used only by migrations, so the app's own role has no DDL rights |
+| `PC_METRICS_TOKEN` | Bearer token for `/metrics`; without it staging and production don't serve metrics |
+| `PC_ALERT_WEBHOOK_URL` | Where operational alerts are posted (https only outside development) |
+| `PC_ERROR_TRACKING_DSN` | Optional GlitchTip/Sentry DSN; events are scrubbed before sending |
+| `PC_S3_ACCESS_KEY_ID`, `PC_S3_SECRET_ACCESS_KEY` | Only if documents are kept in object storage and the platform gives no role |
+| `POSTGRES_PASSWORD`, `PC_DB_OWNER_PASSWORD`, `PC_DB_APP_PASSWORD`, `PC_DB_BACKUP_PASSWORD` | Compose deployments: the database superuser and the three least-privilege roles ([DEPLOYMENT.md](DEPLOYMENT.md#containers)) |
 | `PC_<SOURCE>_API_TOKEN` | Per data source, only once official access exists |
 
 - No secret is in code, config files or the image. `security-audit` reports a secret only as
@@ -142,9 +150,12 @@ Every secret is read through `secretstore`, in this order:
 - **Logs:** `logsafe` masks every secret value read through `secretstore`, passwords in URLs,
   `Authorization` and bearer tokens, session cookies, and credential-like `key=value` pairs. Access logs also
   drop query strings, so search terms never reach logs.
-- **Start-up:** with `PC_ENVIRONMENT=production` the app refuses to start if the audit finds anything HIGH
-  (for example cookies over HTTP, rate limits off, admins without two-factor, a missing or malformed
-  two-factor key, or a wildcard CORS origin). In development these only produce warnings.
+- **Start-up:** with `PC_ENVIRONMENT=staging` or `production` the app refuses to start if the audit finds
+  anything HIGH (for example cookies over HTTP, `PC_REQUIRE_HTTPS` off, rate limits off, admins without
+  two-factor, a missing or malformed two-factor or backup key, a wildcard CORS origin, or, in production, no
+  `PC_PRODUCTION_APPROVAL_REF` or demo data). `property-check check-config` runs the same checks, and
+  `deploy/deploy.sh` runs it inside the new image before changing anything. In development and testing these
+  only produce warnings.
 
 ### Rotation procedures
 
@@ -156,6 +167,13 @@ Every secret is read through `secretstore`, in this order:
 - **Database password:** change it in PostgreSQL, update the secret, restart app and worker. Sessions survive.
 - **SSO client secret:** create a new secret at the provider, update `PC_SSO_<ID>_CLIENT_SECRET`, restart,
   then revoke the old one at the provider.
+- **Backup key:** `property-check backup new-key`, put it *first* in `PC_BACKUP_KEY` (`new,old`), restart
+  the backup service. New backups use the new key and old ones still decrypt. Remove the old key only after
+  every backup made with it has been pruned, and run `backup verify` after each change. Losing every copy of
+  a key makes its backups unreadable: keep it in two places, apart from the backups.
+- **Metrics token:** set the new token in Prometheus and `PC_METRICS_TOKEN` together, then restart.
+- **Database role passwords (Compose):** `ALTER ROLE pc_app PASSWORD …` as the superuser, update
+  `PC_DB_APP_PASSWORD`, redeploy. The same for `pc_owner` and `pc_backup`.
 - **Suspected session theft:** `property-check security revoke-sessions --email … --note "why"`, or the
   **Security admin › Sessions** screen.
 
@@ -236,8 +254,9 @@ Each finding comes with a fix. The command exits with 1 if anything is HIGH, so 
   password is stolen first, the attacker can enrol their own device. Mitigation: enrol right after the account is
   created, check `security-audit` for "haven't set it up", and use admin reset. Real mitigation needs an
   out-of-band enrolment code (not built).
-- **No alert delivery:** events are recorded and shown on the dashboard, but nothing is emailed or paged.
-  Connecting a notification channel is an operator decision.
+- **Alert delivery:** operational alerts, including a count of high-severity security events in the last 15
+  minutes, are posted to `PC_ALERT_WEBHOOK_URL` (milestone 5, [DEPLOYMENT.md](DEPLOYMENT.md#health-and-monitoring)).
+  No destination is configured yet, and there is no email or pager integration.
 - **SAML** is not implemented (see [SSO](#single-sign-on)).
 - **No WebAuthn / passkeys** yet; TOTP only.
 - **Rate limits** are per app database. A deployment behind a CDN or WAF should add edge limits too.

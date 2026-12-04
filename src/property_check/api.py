@@ -3,6 +3,7 @@ import csv
 import logging
 import re
 import secrets
+import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Literal
@@ -10,12 +11,13 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from . import audit, auth, governance, mfa, pipeline, privacy_api, ratelimit, security, security_api, sync
+from . import (audit, auth, governance, mfa, observability, ops, pipeline, privacy_api, ratelimit, secretstore,
+               security, security_api, sync)
 from .auth import Principal, current_principal, require_csrf, require_roles
 from .schemas import StrictModel
 from .config import get_settings
@@ -27,6 +29,8 @@ from .search import classify, search
 
 log = logging.getLogger("property_check")
 WEB = Path(__file__).parent / "web"
+# Probes and metrics answer over plain http inside the container network (the proxy terminates TLS).
+PROBE_PATHS = ("/healthz", "/readyz", "/metrics")
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/styles.css": ("styles.css", "text/css; charset=utf-8"),
           "/privacy.js": ("privacy.js", "text/javascript; charset=utf-8"),
@@ -114,13 +118,20 @@ def create_app() -> FastAPI:
     settings = get_settings()
     # Request bodies over the limit get 413, with or without Content-Length (FastAPI/Starlette's limiter).
     # Document uploads have their own, larger limit on that route.
-    app = FastAPI(title="Property Check", docs_url=None, redoc_url=None, openapi_url=None,
+    app = FastAPI(title="Property Check", docs_url=None, redoc_url=None, openapi_url=None, debug=False,
                   max_body_size=settings.max_body_bytes)
+    observability.ensure_info(settings)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
-        if len(request.url.query.encode()) > settings.max_query_bytes:
+        if settings.require_https and request.url.scheme != "https" and path not in PROBE_PATHS:
+            # Behind the TLS proxy the scheme comes from X-Forwarded-Proto (trusted proxies only).
+            if request.method in ("GET", "HEAD"):
+                response = RedirectResponse(str(request.url.replace(scheme="https")), status_code=308)
+            else:
+                response = JSONResponse({"detail": "HTTPS is required."}, status_code=403)
+        elif len(request.url.query.encode()) > settings.max_query_bytes:
             response = JSONResponse({"detail": "The request address is too long."}, status_code=414)
         elif path.startswith("/api/") and settings.rate_limit_enabled and settings.rl_api_per_ip_minute > 0:
             ip = audit.client_ip(request)
@@ -143,6 +154,29 @@ def create_app() -> FastAPI:
             response.headers.setdefault("Strict-Transport-Security", HSTS)
         return response
 
+    @app.middleware("http")
+    async def observe(request: Request, call_next):
+        # Outermost: request id, latency and the request log (route template, never the raw path).
+        rid = observability.new_request_id(request.headers.get("x-request-id"))
+        token = observability.request_id.set(rid)
+        observability.HTTP_IN_FLIGHT.inc()
+        t0 = time.perf_counter()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Request-ID"] = rid
+            return response
+        finally:
+            elapsed = time.perf_counter() - t0
+            observability.HTTP_IN_FLIGHT.dec()
+            route = observability.route_template(request)
+            if route not in PROBE_PATHS:
+                observability.HTTP_REQUESTS.labels(request.method, route, str(status)).inc()
+                observability.HTTP_LATENCY.labels(request.method, route).observe(elapsed)
+                observability.log_request(request.method, route, status, elapsed)
+            observability.request_id.reset(token)
+
     if settings.cors_list:
         from fastapi.middleware.cors import CORSMiddleware
         app.add_middleware(CORSMiddleware, allow_origins=settings.cors_list, allow_credentials=True,
@@ -157,17 +191,45 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):  # never leak a stack trace to the client
-        log.exception("Unhandled error on %s", request.url.path)
+        log.exception("Unhandled error on %s", observability.route_template(request))
+        observability.ERRORS.labels("http").inc()
+        try:   # shared across processes, for the server-error alert
+            await run_in_threadpool(ratelimit.bump, "ops:errors5xx", 10**9, 300)
+        except Exception:
+            pass
         return JSONResponse({"detail": "Something went wrong on the server."}, status_code=500)
 
     for path, (name, ctype) in STATIC.items():
         app.add_api_route(path, (lambda n=name, c=ctype: FileResponse(WEB / n, media_type=c)), methods=["GET", "HEAD"],
                           include_in_schema=False)
 
-    @app.get("/healthz", include_in_schema=False)
-    def healthz(db: Session = Depends(get_db)):
-        db.execute(select(1))
-        return {"ok": True}
+    @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
+    def healthz():
+        """Liveness: the process is up and serving. No database call, so a database outage doesn't make
+        the orchestrator restart every app container."""
+        return {"status": "ok"}
+
+    @app.api_route("/readyz", methods=["GET", "HEAD"], include_in_schema=False)
+    def readyz():
+        """Readiness: database reachable, migrations applied, required keys present. 503 otherwise.
+        Only check names and ok/fail; no error details."""
+        ready, checks = ops.readiness()
+        return JSONResponse({"status": "ready" if ready else "not_ready", "release": settings.release,
+                             "checks": checks}, status_code=200 if ready else 503)
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics(request: Request):
+        if not settings.metrics_enabled:
+            raise HTTPException(404)
+        token = secretstore.get("PC_METRICS_TOKEN")
+        if token:
+            given = request.headers.get("authorization", "")
+            if not secrets.compare_digest(given.encode(), f"Bearer {token}".encode()):
+                raise HTTPException(401, headers={"WWW-Authenticate": "Bearer"})
+        elif settings.strict:   # staging/production never serve metrics without a token
+            raise HTTPException(404)
+        from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+        return PlainTextResponse(generate_latest(observability.REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
     # ---------------------------------------------------------------- auth
     @app.post("/api/auth/login")

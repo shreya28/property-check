@@ -1,0 +1,72 @@
+# Production deployment: manual only, approval-controlled, and DISABLED.
+#
+# It does nothing until all of these exist (docs/DEPLOYMENT.md, "Production approval gate"):
+#   1. the repository variable PRODUCTION_DEPLOY_ENABLED = "true" (set only after infrastructure, legal and
+#      data-access approvals are recorded);
+#   2. a GitHub environment named "production" with required reviewers, so every run waits for a person to
+#      approve it;
+#   3. the production host, its secrets (PRODUCTION_SSH_KEY, PRODUCTION_SSH_KNOWN_HOSTS) and variables
+#      (PRODUCTION_SSH_TARGET, PRODUCTION_APP_DIR);
+#   4. an approval reference typed in when the run is started; it must match PC_PRODUCTION_APPROVAL_REF on
+#      the host, which the app itself also requires before it will start in production.
+# The image deployed is an exact commit SHA that CI has already built and published; there is no "latest".
+name: Deploy production
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Commit SHA of a release CI published to GHCR"
+        required: true
+      approval_ref:
+        description: "Approval record reference (must match PC_PRODUCTION_APPROVAL_REF on the host)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Check that production deployment is enabled
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Refuse unless explicitly enabled
+        env:
+          ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
+          TAG: ${{ inputs.image_tag }}
+        run: |
+          if [ "$ENABLED" != "true" ]; then
+            echo "::error::Production deployment is disabled until infrastructure and legal approvals exist (docs/DEPLOYMENT.md)."
+            exit 1
+          fi
+          echo "$TAG" | grep -Eq '^[0-9a-f]{40}$' || { echo "::error::image_tag must be a full commit SHA"; exit 1; }
+
+  deploy:
+    name: Deploy (waits for reviewer approval)
+    needs: [gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - name: Deploy over SSH (deploy/deploy.sh production on the host)
+        env:
+          SSH_KEY: ${{ secrets.PRODUCTION_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.PRODUCTION_SSH_KNOWN_HOSTS }}
+          TARGET: ${{ vars.PRODUCTION_SSH_TARGET }}
+          APP_DIR: ${{ vars.PRODUCTION_APP_DIR }}
+          TAG: ${{ inputs.image_tag }}
+          APPROVAL: ${{ inputs.approval_ref }}
+        run: |
+          test -n "$SSH_KEY" && test -n "$TARGET" && test -n "$APP_DIR" || { echo "::error::production secrets/variables are not set"; exit 1; }
+          echo "$APPROVAL" | grep -Eq '^[A-Za-z0-9._/-]{3,80}$' || { echo "::error::approval_ref has unexpected characters"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/id_deploy "$TARGET" "cd '$APP_DIR' \
+            && grep -qx 'PC_PRODUCTION_APPROVAL_REF=$APPROVAL' \"\${PC_ENV_FILE:-deploy/production.env}\" \
+            && git fetch --quiet origin && git checkout --quiet $TAG \
+            && PC_ALLOW_PRODUCTION=yes deploy/deploy.sh production $TAG"
