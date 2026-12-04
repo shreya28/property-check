@@ -34,6 +34,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; font: 15px/1.55 var(--font); color: var(--text); background: var(--bg); }
 .wrap { max-width: 1040px; margin: 0 auto; padding: 0 16px; }

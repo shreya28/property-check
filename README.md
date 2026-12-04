@@ -11,6 +11,8 @@ data feeds yet. See [What's not done](#whats-not-done).
 ## Run it locally
 
 Needs Python 3.11+ and PostgreSQL 14+ (with the `pg_trgm` extension, which ships with PostgreSQL).
+On a Mac, [Postgres.app](https://postgresapp.com) is the simplest; its `createdb` and `psql` live in
+`/Applications/Postgres.app/Contents/Versions/latest/bin`.
 
 ```bash
 python3 -m venv .venv
@@ -27,10 +29,13 @@ Roles: `citizen` and `bank` can search and read reports; `official` can also res
 the review queue; `admin` can view the review queue and the audit log. There are no
 default accounts. Every user is created with `create-user`, which asks for the password.
 
+For local development only, `.venv/bin/python tools/seed_dev_users.py` creates one account
+per role with random passwords and writes them to `.dev-accounts.txt` (gitignored, owner-only).
+It refuses to run while `PC_COOKIE_SECURE` is true.
+
 ## Tests
 
 ```bash
-createdb property_check_test     # optional: the suite creates it if your user may
 .venv/bin/pytest
 ```
 

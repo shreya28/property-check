@@ -14,7 +14,7 @@ from sqlalchemy.engine import make_url
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "demo"
-TEST_URL = os.environ.get("PC_TEST_DATABASE_URL", "postgresql+psycopg:///property_check_test")
+TEST_URL = os.environ.get("PC_TEST_DATABASE_URL", "postgresql+psycopg://localhost/property_check_test")
 PASSWORD = "correct horse battery staple"
 
 os.environ["PC_DATABASE_URL"] = TEST_URL

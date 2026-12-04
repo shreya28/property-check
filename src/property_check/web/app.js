@@ -117,9 +117,11 @@ function showLogin(message) {
   $("#view-login").hidden = false;
   $("#tabs").hidden = true;
   $("#userbox").hidden = true;
-  const err = $("#login-error");
-  err.textContent = message || "";
-  err.hidden = !message;
+  if (message !== undefined) {  // a redraw with no message keeps the one already shown
+    const err = $("#login-error");
+    err.textContent = message;
+    err.hidden = !message;
+  }
   $("#email").focus();
 }
 
