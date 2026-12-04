@@ -53,6 +53,7 @@ class UserSession(Base):
 
 
 class IngestBatch(Base):
+    """Legacy (migration 0001). Superseded by sync_runs; kept so old rows stay readable."""
     __tablename__ = "ingest_batches"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -62,15 +63,86 @@ class IngestBatch(Base):
 
 
 class SourceRecord(Base):
+    """
+    Source evidence. Every distinct version of a record is kept; a database trigger
+    rejects any change to a stored payload and any deletion. Only `is_latest` moves.
+    """
     __tablename__ = "source_records"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    source: Mapped[str] = mapped_column(String(8))
+    source: Mapped[str] = mapped_column(String(16))
     source_ref: Mapped[str] = mapped_column(String(64))
-    payload: Mapped[dict]
+    payload: Mapped[dict]                               # exactly as received
+    normalized: Mapped[dict]                            # canonical fields read by the engine
+    content_hash: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_latest: Mapped[bool] = mapped_column(Boolean, default=True)
+    sync_run_id: Mapped[int | None] = mapped_column(ForeignKey("sync_runs.id"))
+    source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     batch_id: Mapped[int | None] = mapped_column(ForeignKey("ingest_batches.id"))
     ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    __table_args__ = (UniqueConstraint("source", "source_ref", name="uq_source_records_ref"),
-                      CheckConstraint(_in("source", SOURCES), name="ck_source_records_source"))
+    __table_args__ = (UniqueConstraint("source", "source_ref", "content_hash", name="uq_source_records_version"),)
+
+
+SYNC_STATUSES = ("queued", "running", "succeeded", "failed", "schema_blocked", "skipped")
+SOURCE_STATUSES = ("never_synced", "ok", "running", "failed", "auth_failed", "schema_changed", "disabled",
+                   "not_configured")
+
+
+class SyncRun(Base):
+    """One attempt to sync one source. Queued runs are picked up by the background worker."""
+    __tablename__ = "sync_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), index=True)
+    connector_kind: Mapped[str] = mapped_column(String(12), default="")
+    trigger: Mapped[str] = mapped_column(String(12))          # cli | admin | schedule | retry | import
+    status: Mapped[str] = mapped_column(String(16))
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    force: Mapped[bool] = mapped_column(Boolean, default=False)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cursor_before: Mapped[str | None] = mapped_column(Text)
+    cursor_after: Mapped[str | None] = mapped_column(Text)
+    processed: Mapped[int] = mapped_column(Integer, default=0)
+    inserted: Mapped[int] = mapped_column(Integer, default=0)
+    updated: Mapped[int] = mapped_column(Integer, default=0)
+    unchanged: Mapped[int] = mapped_column(Integer, default=0)
+    rejected: Mapped[int] = mapped_column(Integer, default=0)
+    error_summary: Mapped[str | None] = mapped_column(Text)   # redacted: no tokens, no record values
+    details: Mapped[dict] = mapped_column(default=dict)
+    __table_args__ = (CheckConstraint(_in("status", SYNC_STATUSES), name="ck_sync_runs_status"),)
+
+
+class SyncRejection(Base):
+    """A record refused by validation. Reasons name fields and rules, never values."""
+    __tablename__ = "sync_rejections"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    sync_run_id: Mapped[int] = mapped_column(ForeignKey("sync_runs.id", ondelete="CASCADE"), index=True)
+    row_number: Mapped[int | None] = mapped_column(Integer)
+    source_ref: Mapped[str] = mapped_column(String(64), default="")
+    reasons: Mapped[dict] = mapped_column(default=dict)       # {"reasons": [...]}
+
+
+class SourceStatus(Base):
+    """Current health and freshness of each source, one row per source."""
+    __tablename__ = "source_status"
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    connector_kind: Mapped[str] = mapped_column(String(12), default="")
+    status: Mapped[str] = mapped_column(String(16), default="never_synced")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    data_as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cursors: Mapped[dict] = mapped_column(default=dict)       # per connector kind: {"csv": ..., "api": ...}
+    schema_fingerprint: Mapped[str | None] = mapped_column(String(64))  # field set of the last good sync (info)
+    accepted_fields: Mapped[list] = mapped_column(JSONB, default=list)  # extra fields an admin has approved
+    pending_schema: Mapped[dict] = mapped_column(default=dict)  # a blocked schema change awaiting review
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_run_id: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (CheckConstraint(_in("status", SOURCE_STATUSES), name="ck_source_status_status"),)
 
 
 class Property(Base):
@@ -100,7 +172,7 @@ class PropertyParty(Base):
 
 class RecordLink(Base):
     __tablename__ = "record_links"
-    source: Mapped[str] = mapped_column(String(8), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
     source_ref: Mapped[str] = mapped_column(String(64), primary_key=True)
     property_id: Mapped[int | None] = mapped_column(ForeignKey("properties.id", ondelete="SET NULL"), index=True)
     status: Mapped[str] = mapped_column(String(10))
@@ -128,7 +200,7 @@ class CompanyCin(Base):
 class ReviewDecision(Base):
     __tablename__ = "review_decisions"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    source: Mapped[str] = mapped_column(String(8))
+    source: Mapped[str] = mapped_column(String(16))
     source_ref: Mapped[str] = mapped_column(String(64))
     decision: Mapped[str] = mapped_column(String(8))
     property_public_id: Mapped[str | None] = mapped_column(String(16))

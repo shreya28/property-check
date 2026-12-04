@@ -11,10 +11,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import audit, auth, pipeline
+from . import audit, auth, pipeline, sync
 from .auth import Principal, current_principal, require_csrf, require_roles
 from .config import get_settings
 from .db import get_db
+from .connectors import registry
 from .models import AuditEntry, Property, RecordLink, ReviewDecision, SourceRecord, User
 from .search import classify, search
 
@@ -25,7 +26,8 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js",
 ROLES = {"citizen": "Citizen / buyer", "bank": "Bank / lender", "official": "Government official", "admin": "Administrator"}
 PURPOSES = {"purchase": "Due diligence before buying", "loan": "Checking collateral for a loan",
             "legal": "Court or legal proceeding", "verification": "Government verification"}
-AUDIT_PURPOSES = {**PURPOSES, "review": "Resolving the review queue", "auth": "Signing in or out"}
+AUDIT_PURPOSES = {**PURPOSES, "review": "Resolving the review queue", "auth": "Signing in or out",
+                  "sources": "Managing data sources"}
 PUBLIC_ID = re.compile(r"P-\d{6}")
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -43,6 +45,10 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
+class SyncIn(BaseModel):
+    force: bool = False   # ignore the stored cursor and re-read everything
+
+
 class DecisionIn(BaseModel):
     source: Literal["CERSAI", "MCA21"]
     ref: str = Field(pattern=r"^\d{5,15}$")
@@ -56,7 +62,7 @@ def _me(p: Principal) -> dict:
     return {"user": {"name": u.display_name, "email": u.email, "role": u.role, "role_label": ROLES[u.role]},
             "csrf": p.session.csrf_token,
             "can": {"review": u.role in ("official", "admin"), "decide": u.role == "official",
-                    "audit": u.role == "admin"}}
+                    "audit": u.role == "admin", "sources": u.role == "admin"}}
 
 
 def _purpose(purpose: str) -> str:
@@ -158,7 +164,7 @@ def create_app() -> FastAPI:
         audit.record(db, action="view_report", user=p.user, purpose=purpose, query=public_id,
                      outcome=prop.display, request=request)
         db.commit()
-        return prop.report
+        return {**prop.report, "freshness": sync.freshness(db)}
 
     # ---------------------------------------------------------------- review queue
     @app.get("/api/review")
@@ -168,7 +174,7 @@ def create_app() -> FastAPI:
         by_pub = {r.public_id: r for r in props.values()}
         payloads = {(s, r): pl for s, r, pl in db.execute(
             select(SourceRecord.source, SourceRecord.source_ref, SourceRecord.payload)
-            .where(SourceRecord.source.in_(("CERSAI", "MCA21", "DORIS"))))}
+            .where(SourceRecord.is_latest, SourceRecord.source.in_(("CERSAI", "MCA21", "DORIS"))))}
         latest = {}
         for d, name, role in db.execute(select(ReviewDecision, User.display_name, User.role)
                                         .join(User, User.id == ReviewDecision.user_id)
@@ -219,6 +225,61 @@ def create_app() -> FastAPI:
         db.commit()
         return {"ok": True, "message": f"{body.source} {body.ref}: {outcome}.",
                 "pid": target.public_id if target else None}
+
+    # ---------------------------------------------------------------- data sources (admin)
+    def _known_source(source: str) -> str:
+        try:
+            return registry.get(source).source
+        except KeyError:
+            raise HTTPException(404, "No such source.") from None
+
+    @app.get("/api/admin/sources")
+    def sources_overview(p: Principal = Depends(require_roles("admin")), db: Session = Depends(get_db)):
+        return sync.overview(db)
+
+    @app.get("/api/admin/sources/{source}/runs/{run_id}/rejections")
+    def run_rejections(source: str, run_id: int, p: Principal = Depends(require_roles("admin")),
+                       db: Session = Depends(get_db)):
+        from .models import SyncRejection, SyncRun
+        run = db.get(SyncRun, run_id)
+        if run is None or run.source != _known_source(source):
+            raise HTTPException(404, "No such sync run.")
+        rows = db.scalars(select(SyncRejection).where(SyncRejection.sync_run_id == run_id)
+                          .order_by(SyncRejection.id).limit(500))
+        return {"run_id": run_id, "rejected": run.rejected, "items": [
+            {"row_number": r.row_number, "source_ref": r.source_ref, "reasons": r.reasons.get("reasons", [])}
+            for r in rows]}
+
+    @app.post("/api/admin/sources/{source}/sync", status_code=202)
+    def queue_sync(source: str, request: Request, body: SyncIn | None = None, p: Principal = Depends(require_csrf),
+                   db: Session = Depends(get_db)):
+        if p.user.role != "admin":
+            raise HTTPException(403, "Only an administrator can start a sync.")
+        source = _known_source(source)
+        try:
+            run = sync.enqueue(db, source, trigger="admin", user_id=p.user.id, force=bool(body and body.force))
+        except sync.AlreadyQueued as e:
+            raise HTTPException(409, str(e))
+        audit.record(db, action="sync_queued", user=p.user, purpose="sources", query=source,
+                     outcome=f"run {run.id}" + (" (full re-read)" if run.force else ""), request=request)
+        db.commit()
+        return {"run_id": run.id, "status": run.status,
+                "message": f"{source} sync queued. The background worker will pick it up shortly."}
+
+    @app.post("/api/admin/sources/{source}/accept-schema")
+    def accept_schema(source: str, request: Request, p: Principal = Depends(require_csrf),
+                      db: Session = Depends(get_db)):
+        if p.user.role != "admin":
+            raise HTTPException(403, "Only an administrator can accept a schema change.")
+        source = _known_source(source)
+        try:
+            st = sync.accept_schema(db, source)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        audit.record(db, action="schema_accepted", user=p.user, purpose="sources", query=source,
+                     outcome="approved new fields: " + ", ".join(st.accepted_fields), request=request)
+        db.commit()
+        return {"ok": True, "message": f"{source}'s new field set is accepted. Run a sync to import it."}
 
     # ---------------------------------------------------------------- audit log
     @app.get("/api/audit")

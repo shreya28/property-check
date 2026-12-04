@@ -225,3 +225,16 @@ details[open] summary { margin-bottom: 12px; }
 .user-name { font-weight: 600; color: var(--text-2); }
 .btn-small { min-height: 36px; padding: 6px 12px; font-size: .9rem; }
 .purpose-field { max-width: 420px; }
+
+/* data sources */
+.source-title { font-size: 1.1rem; margin: 0; }
+.facts-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.facts-grid div { background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
+.facts-grid dt { font-size: .78rem; color: var(--text-3); font-weight: 600; }
+.facts-grid dd { margin: 2px 0 0; font-weight: 600; font-size: .92rem; }
+.run-line { margin: 0 0 8px; font-size: .9rem; color: var(--text-2); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.schema-alert { border: 1px solid var(--high-border); background: var(--high-bg); border-radius: 10px; padding: 12px 14px; margin: 8px 0; display: grid; gap: 8px; justify-items: start; }
+.schema-alert p { margin: 0; }
+.section-title { font-size: 1.1rem; margin: 28px 0 10px; }
+.freshness { border-top: 0; padding-top: 0; }
+@media (max-width: 760px) { .facts-grid { grid-template-columns: 1fr 1fr; } }

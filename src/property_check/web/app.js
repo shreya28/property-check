@@ -16,9 +16,25 @@ const INPUT_TYPES = {
 };
 const AUDIT_ACTIONS = {
   login: "Signed in", login_failed: "Failed sign-in", logout: "Signed out",
+  sync_queued: "Queued a sync", schema_accepted: "Accepted new source fields",
   search: "Search", view_report: "Viewed report", review_confirm: "Confirmed link",
   review_reject: "Rejected link", review_reopen: "Undid decision",
 };
+const VIEWS = ["search", "review", "audit", "sources"];
+const STATUS_LABELS = {
+  ok: "OK", never_synced: "Never synced", running: "Syncing", failed: "Failed", auth_failed: "Credentials refused",
+  schema_changed: "Fields changed: import blocked", disabled: "Disabled", not_configured: "Not configured",
+  queued: "Queued", succeeded: "Succeeded", schema_blocked: "Blocked: fields changed", skipped: "Skipped",
+};
+const STATUS_TONE = {
+  ok: "ok", succeeded: "ok", running: "info", queued: "info", never_synced: "", disabled: "", skipped: "",
+  not_configured: "medium", failed: "high", auth_failed: "high", schema_changed: "high", schema_blocked: "high",
+};
+function fmtWhen(iso) {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
 const SOURCE_NAMES = { DORIS: "DORIS (deeds)", DLRC: "DLRC (land records)", CERSAI: "CERSAI", MCA21: "MCA21" };
 
 const state = { me: null, meta: null, lastSearch: null };
@@ -113,7 +129,7 @@ function guessType(q) {
 
 // ---------------------------------------------------------------- routing
 function showLogin(message) {
-  for (const v of ["search", "review", "audit"]) $(`#view-${v}`).hidden = true;
+  for (const v of VIEWS) $(`#view-${v}`).hidden = true;
   $("#view-login").hidden = false;
   $("#tabs").hidden = true;
   $("#userbox").hidden = true;
@@ -134,22 +150,26 @@ function showUser() {
   $("#user-role").textContent = me.user.role_label;
   document.querySelector('.tabs a[data-tab="review"]').hidden = !me.can.review;
   document.querySelector('.tabs a[data-tab="audit"]').hidden = !me.can.audit;
+  document.querySelector('.tabs a[data-tab="sources"]').hidden = !me.can.sources;
 }
 
 function route() {
   if (!state.me) return showLogin();
   const hash = location.hash.replace(/^#/, "") || "search";
   const [view, arg] = hash.split("/");
-  let name = ["search", "review", "audit", "property"].includes(view) ? view : "search";
-  if ((name === "review" && !state.me.can.review) || (name === "audit" && !state.me.can.audit)) name = "search";
+  let name = [...VIEWS, "property"].includes(view) ? view : "search";
+  if ((name === "review" && !state.me.can.review) || (name === "audit" && !state.me.can.audit)
+      || (name === "sources" && !state.me.can.sources)) name = "search";
   const tab = name === "property" ? "search" : name;
-  for (const v of ["search", "review", "audit"]) $(`#view-${v}`).hidden = v !== tab;
+  for (const v of VIEWS) $(`#view-${v}`).hidden = v !== tab;
+  if (name !== "sources") clearTimeout(state.sourcesTimer);
   document.querySelectorAll(".tabs a").forEach((a) => {
     if (a.dataset.tab === tab) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
   if (name === "review") loadReview();
   if (name === "audit") loadAudit();
+  if (name === "sources") loadSources();
   if (name === "property" && arg) openReport(arg);
   if (name === "search" && !arg && state.lastSearch) renderResults(state.lastSearch);
 }
@@ -324,7 +344,16 @@ function renderReport(p) {
     facts, flags, ownership, title, loans, sources,
     h("p", { class: "coverage" },
       "Coverage: DORIS, DLRC, CERSAI and MCA21 only. Court cases, tax dues, unregistered or informal loans, and loans closed before CERSAI began in 2011 are not checked. ",
-      `Generated ${new Date().toLocaleString("en-IN")}.`));
+      `Generated ${new Date().toLocaleString("en-IN")}.`),
+    freshnessLine(p.freshness));
+}
+
+function freshnessLine(fresh) {
+  if (!fresh) return null;
+  const parts = Object.entries(fresh).map(([src, f]) =>
+    `${src}: ${f.last_success_at ? "synced " + fmtWhen(f.last_success_at) : "never synced"}`
+    + (f.status !== "ok" && f.status !== "never_synced" ? ` (${STATUS_LABELS[f.status] || f.status})` : ""));
+  return h("p", { class: "coverage freshness" }, "Source freshness: ", parts.join(" · "), ".");
 }
 
 // ---------------------------------------------------------------- review queue
@@ -493,6 +522,111 @@ async function loadAudit() {
         h("td", {}, AUDIT_ACTIONS[e.action] || e.action),
         h("td", {}, e.query),
         h("td", {}, e.outcome)))))));
+  } catch (e) {
+    box.replaceChildren(h("div", { class: "error-box", role: "alert" }, e.message));
+  }
+}
+
+
+// ---------------------------------------------------------------- data sources (admin)
+function sourcesStatus(msg, isError) {
+  const el = $("#sources-status");
+  el.textContent = msg || "";
+  el.hidden = !msg;
+  el.classList.toggle("is-error", !!isError);
+}
+
+function statusBadge(status) {
+  return h("span", { class: `badge ${STATUS_TONE[status] ?? ""}` }, STATUS_LABELS[status] || status);
+}
+
+async function queueSync(src, force) {
+  try {
+    const res = await post(`/api/admin/sources/${encodeURIComponent(src.source)}/sync`, { force });
+    sourcesStatus(res.message);
+  } catch (e) { sourcesStatus(e.message, true); }
+  loadSources();
+}
+
+async function acceptSchema(src) {
+  try {
+    const res = await post(`/api/admin/sources/${encodeURIComponent(src.source)}/accept-schema`);
+    sourcesStatus(res.message);
+  } catch (e) { sourcesStatus(e.message, true); }
+  loadSources();
+}
+
+async function showRejections(src, box) {
+  try {
+    const data = await api(`/api/admin/sources/${encodeURIComponent(src.source)}/runs/${src.last_run.run_id}/rejections`);
+    box.replaceChildren(h("div", { class: "table-wrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Row", "Record ID", "Why it was rejected"].map((c) => h("th", { scope: "col" }, c)))),
+      h("tbody", {}, data.items.map((r) => h("tr", {},
+        h("td", { class: "num" }, r.row_number ?? "–"), h("td", {}, r.source_ref || "–"), h("td", {}, r.reasons.join("; "))))))));
+  } catch (e) { box.replaceChildren(h("p", { class: "form-error" }, e.message)); }
+}
+
+function sourceCard(src) {
+  const conn = src.connector || {};
+  const run = src.last_run;
+  const busy = !!src.active_run;
+  const kind = { csv: "CSV import", api: "API", disabled: "Disabled" }[conn.kind] || conn.kind || "–";
+  const pending = src.pending_schema;
+  const rejBox = h("div");
+  return h("article", { class: "card source-card", "aria-label": `${src.source} source` },
+    h("div", { class: "card-top" },
+      h("div", {}, h("h2", { class: "source-title" }, src.title), h("p", { class: "muted" }, `${src.source} · ${kind}`
+        + (src.feeds ? "" : " · stored only, not used for matching"))),
+      h("div", { class: "badges" }, statusBadge(busy ? src.active_run.status : src.status))),
+    h("dl", { class: "facts-grid" },
+      h("div", {}, h("dt", {}, "Last successful sync"), h("dd", {}, fmtWhen(src.last_success_at))),
+      h("div", {}, h("dt", {}, "Last attempt"), h("dd", {}, fmtWhen(src.last_attempt_at))),
+      h("div", {}, h("dt", {}, "Data as of"), h("dd", {}, fmtWhen(src.data_as_of))),
+      h("div", {}, h("dt", {}, "Records held"), h("dd", {}, src.records.toLocaleString("en-IN")))),
+    run ? h("p", { class: "run-line" }, `Last run #${run.run_id} (${run.trigger}): `, statusBadge(run.status),
+      ` ${run.processed} processed · ${run.inserted} new · ${run.updated} changed · ${run.unchanged} unchanged · ${run.rejected} rejected`) : null,
+    src.config_problem ? h("p", { class: "form-error" }, src.config_problem) : null,
+    !src.config_problem && src.last_error ? h("p", { class: "form-error" }, src.last_error) : null,
+    src.active_run && src.active_run.trigger === "retry" ? h("p", { class: "muted" },
+      `Automatic retry queued for ${fmtWhen(src.active_run.next_attempt_at)}.`) : null,
+    pending ? h("div", { class: "schema-alert" },
+      h("p", {}, h("b", {}, "The source's fields changed, so imports are blocked. "),
+        pending.missing?.length ? `Missing: ${pending.missing.join(", ")}. ` : "",
+        pending.unexpected?.length ? `New: ${pending.unexpected.join(", ")}. ` : ""),
+      pending.acceptable
+        ? h("button", { class: "btn", type: "button", onclick: () => acceptSchema(src) }, "Accept the new fields")
+        : h("p", { class: "muted" }, "Required fields are missing, so this can't be accepted. Fix the source or its field mapping.")) : null,
+    h("div", { class: "btn-row" },
+      h("button", { class: "btn btn-primary", type: "button", disabled: busy || !!src.config_problem || conn.kind === "disabled",
+        onclick: () => queueSync(src, false) }, busy ? "Sync in progress…" : (src.status === "failed" ? "Retry sync" : "Sync now")),
+      h("button", { class: "btn", type: "button", disabled: busy || !!src.config_problem || conn.kind === "disabled",
+        title: "Ignore the stored cursor and re-read everything", onclick: () => queueSync(src, true) }, "Full re-read"),
+      run && run.rejected ? h("button", { class: "btn", type: "button", onclick: () => showRejections(src, rejBox) },
+        `Show ${run.rejected} rejected`) : null),
+    rejBox,
+    h("details", { class: "record" }, h("summary", {}, "Access still needed"), h("p", {}, src.permissions)));
+}
+
+async function loadSources() {
+  clearTimeout(state.sourcesTimer);
+  const box = $("#sources-list");
+  if (!box.childElementCount) box.replaceChildren(h("div", { class: "loading" }, "Loading…"));
+  try {
+    const data = await api("/api/admin/sources");
+    const runs = data.recent_runs;
+    box.replaceChildren(
+      h("div", { class: "cards" }, data.sources.map(sourceCard)),
+      h("h2", { class: "section-title" }, "Recent syncs"),
+      runs.length ? h("div", { class: "table-wrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["#", "Source", "Trigger", "Status", "Processed", "New", "Changed", "Rejected", "Finished"].map((c) => h("th", { scope: "col" }, c)))),
+        h("tbody", {}, runs.map((r) => h("tr", {},
+          h("td", { class: "num" }, r.run_id), h("td", {}, r.source), h("td", {}, r.trigger + (r.attempt > 1 ? ` (try ${r.attempt})` : "")),
+          h("td", {}, statusBadge(r.status)), h("td", { class: "num" }, r.processed), h("td", { class: "num" }, r.inserted),
+          h("td", { class: "num" }, r.updated), h("td", { class: "num" }, r.rejected), h("td", { class: "num" }, fmtWhen(r.finished_at)))))))
+        : h("div", { class: "empty" }, "No syncs yet."));
+    if (data.sources.some((x) => x.active_run && x.active_run.status === "running" || (x.active_run && new Date(x.active_run.next_attempt_at) <= new Date()))) {
+      state.sourcesTimer = setTimeout(loadSources, 3000);  // refresh while work is in progress
+    }
   } catch (e) {
     box.replaceChildren(h("div", { class: "error-box", role: "alert" }, e.message));
   }

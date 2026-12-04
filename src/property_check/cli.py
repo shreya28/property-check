@@ -1,10 +1,14 @@
 """
 Command line.
 
-  property-check migrate                     apply database migrations
-  property-check ingest [--dir DIR]          load source files and rebuild everything
+  property-check migrate                         apply database migrations
+  property-check ingest [--dir DIR] [--force]    import CSV files for every source, then rebuild
+  property-check sync [SOURCE ...] [--force]     sync sources through their configured connectors, now
+  property-check worker [--once] [--poll S]      run queued and scheduled syncs in the background
+  property-check sources                         show each source's connector, status and freshness
+  property-check accept-schema SOURCE            accept a blocked change to a source's fields
   property-check create-user --email E --name N --role R   (asks for the password)
-  property-check serve [--host H] [--port P] run the web app
+  property-check serve [--host H] [--port P]     run the web app
 """
 import argparse
 import getpass
@@ -36,12 +40,38 @@ def migrate(url: str | None = None) -> None:
     command.upgrade(cfg, "head")
 
 
+class StripQueryFilter:
+    """Access-log filter: drop query strings, which can hold search terms such as people's names."""
+
+    def filter(self, record) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
+        return True
+
+
+def _print_outcome(o: dict) -> None:
+    print(f"{o['source']:<8} {o['status']:<15} processed={o['processed']} inserted={o['inserted']} "
+          f"updated={o['updated']} unchanged={o['unchanged']} rejected={o['rejected']}"
+          + (f"\n         ! {o['error']}" if o["error"] else ""))
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="property-check")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate")
     p_ing = sub.add_parser("ingest")
     p_ing.add_argument("--dir")
+    p_ing.add_argument("--force", action="store_true", help="re-read files even if unchanged")
+    p_sync = sub.add_parser("sync")
+    p_sync.add_argument("sources", nargs="*", help="default: every source")
+    p_sync.add_argument("--force", action="store_true", help="ignore stored cursors and re-read everything")
+    p_wrk = sub.add_parser("worker")
+    p_wrk.add_argument("--once", action="store_true", help="drain due work, then exit")
+    p_wrk.add_argument("--poll", type=float, default=5.0)
+    sub.add_parser("sources")
+    p_acc = sub.add_parser("accept-schema")
+    p_acc.add_argument("source")
     p_user = sub.add_parser("create-user")
     p_user.add_argument("--email", required=True)
     p_user.add_argument("--name", required=True)
@@ -49,6 +79,8 @@ def main(argv: list[str] | None = None) -> None:
     p_srv = sub.add_parser("serve")
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8000)
+    p_srv.add_argument("--with-worker", action="store_true",
+                       help="also run the sync worker in a background thread (single-machine setups)")
     args = ap.parse_args(argv)
 
     from . import db
@@ -60,8 +92,51 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "ingest":
         from .pipeline import ingest
         with db.session() as s:
-            stats = ingest(s, args.dir or get_settings().data_dir)
-        print(f"Ingested: {stats}")
+            result = ingest(s, args.dir or get_settings().data_dir, force=args.force)
+        for o in result["sources"].values():
+            _print_outcome(o)
+        print(f"Rebuilt: {result['recompute']}" if result["recompute"] else "Nothing changed; no rebuild needed.")
+        if any(o["status"] not in ("succeeded", "skipped") for o in result["sources"].values()):
+            sys.exit(1)
+    elif args.cmd == "sync":
+        from .connectors import registry
+        from .sync import run_sync
+        names = args.sources or [s.source for s in registry.specs()]
+        failed = False
+        for name in names:
+            try:
+                registry.get(name)
+            except KeyError as e:
+                sys.exit(str(e))
+            o = run_sync(name, trigger="cli", force=args.force)
+            _print_outcome(o)
+            failed |= o["status"] in ("failed", "schema_blocked")
+        if failed:
+            sys.exit(1)
+    elif args.cmd == "worker":
+        import logging
+        from .sync import worker
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        worker(poll_seconds=args.poll, once=args.once)
+    elif args.cmd == "sources":
+        from .sync import overview
+        with db.session() as s:
+            data = overview(s)
+        for src in data["sources"]:
+            kind = (src["connector"] or {}).get("kind", "?")
+            print(f"{src['source']:<8} {kind:<9} {src['status']:<15} records={src['records']:<6} "
+                  f"last_success={src['last_success_at'] or '-'}  data_as_of={src['data_as_of'] or '-'}")
+            if src["config_problem"] or src["last_error"]:
+                print(f"         ! {src['config_problem'] or src['last_error']}")
+    elif args.cmd == "accept-schema":
+        from .sync import accept_schema
+        with db.session() as s:
+            try:
+                accept_schema(s, args.source.upper())
+            except ValueError as e:
+                sys.exit(str(e))
+            s.commit()
+        print(f"Accepted the new field set for {args.source.upper()}. Run a sync to import it.")
     elif args.cmd == "create-user":
         from .auth import check_password_policy, hash_password
         from .models import User
@@ -83,7 +158,16 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "serve":
         import uvicorn
         from .api import create_app
-        uvicorn.run(create_app(), host=args.host, port=args.port, proxy_headers=True)
+        if args.with_worker:
+            import logging
+            import threading
+            from .sync import worker
+            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+            threading.Thread(target=worker, name="sync-worker", daemon=True).start()
+        config = uvicorn.Config(create_app(), host=args.host, port=args.port, proxy_headers=True)
+        import logging
+        logging.getLogger("uvicorn.access").addFilter(StripQueryFilter())  # after uvicorn sets up logging
+        uvicorn.Server(config).run()
 
 
 if __name__ == "__main__":

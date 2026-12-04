@@ -61,3 +61,13 @@ def test_security_headers_on_every_response(client):
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["x-content-type-options"] == "nosniff"
     assert client.head("/").status_code == 200  # uptime checkers often send HEAD
+
+
+def test_access_log_drops_search_terms():
+    import logging
+
+    from property_check.cli import StripQueryFilter
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                            ("127.0.0.1:1", "GET", "/api/search?q=Rajesh+Kumar+Sharma&purpose=loan", "1.1", 200), None)
+    StripQueryFilter().filter(rec)
+    assert "Rajesh" not in rec.getMessage() and "/api/search" in rec.getMessage()

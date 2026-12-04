@@ -1,13 +1,14 @@
 """
 Ingestion and recompute.
 
-ingest(): upsert raw source records, then recompute().
-recompute(): rebuild every derived table from source_records + review_decisions,
-inside one transaction under an advisory lock, so readers never see a half-built
-state and two recomputes never interleave.
+ingest(): import CSV files for every source through the connector framework (see
+property_check.sync), then recompute() once.
+recompute(): rebuild every derived table from the latest version of each source record
++ review_decisions, inside one transaction under an advisory lock, so readers never see
+a half-built state and two recomputes never interleave.
 
-Milestone 1 recomputes everything on each change. That takes well under a second
-on the demo data; incremental recompute per property is needed before real volumes.
+Recompute is still a full rebuild on each change. That takes well under a second on the
+demo data; incremental recompute per property is needed before real volumes.
 """
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -18,11 +19,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from . import reports
-from .connectors import csv_connectors
+from .connectors import registry
 from .matching import engine as E
 from .matching import normalise as N
-from .models import (CompanyCin, Flag, IngestBatch, Property, PropertyParty, RecordLink, ReviewDecision,
-                     SourceRecord)
+from .models import CompanyCin, Flag, Property, PropertyParty, RecordLink, ReviewDecision, SourceRecord
 
 RECOMPUTE_LOCK = 4242_0001
 
@@ -31,25 +31,33 @@ class DecisionError(ValueError):
     """The decision being applied is invalid; nothing was changed."""
 
 
-def ingest(session: Session, data_dir: str | Path) -> dict:
-    batch = IngestBatch(source_dir=str(data_dir))
-    session.add(batch)
-    session.flush()
-    counts = {}
-    for conn in csv_connectors(data_dir):
-        rows = [{"source": conn.source, "source_ref": ref, "payload": row, "batch_id": batch.id}
-                for ref, row in conn.records()]
-        for i in range(0, len(rows), 500):
-            stmt = insert(SourceRecord).values(rows[i:i + 500])
-            session.execute(stmt.on_conflict_do_update(
-                constraint="uq_source_records_ref",
-                set_={"payload": stmt.excluded.payload, "batch_id": stmt.excluded.batch_id}))
-        counts[conn.source] = len(rows)
-    stats = recompute(session)
-    batch.counts = {"records": counts, **stats}
-    batch.finished_at = datetime.now(timezone.utc)
+def ingest(session: Session, data_dir: str | Path, force: bool = False) -> dict:
+    """
+    Manual CSV import for every source that has a CSV file, regardless of each source's
+    configured connector. Each source is its own transactional sync; derived tables are
+    recomputed once at the end if anything changed.
+    """
+    from .sync import run_sync
+    outcomes = {}
+    for spec in registry.specs():
+        if spec.csv_file and (Path(data_dir) / "sources" / spec.csv_file).is_file():
+            outcomes[spec.source] = run_sync(spec.source, trigger="import", data_dir=data_dir, force_kind="csv",
+                                             force=force, recompute=False)
+    changed = any(o["inserted"] or o["updated"] for o in outcomes.values())
+    stats = recompute(session) if changed or force else None
     session.commit()
-    return batch.counts
+    return {"sources": outcomes, "recompute": stats}
+
+
+def latest_rows(session: Session) -> dict[str, list[dict]]:
+    """Latest version of every record, grouped by the engine record type its source feeds."""
+    feeds = {spec.source: spec.feeds for spec in registry.specs() if spec.feeds}
+    rows = defaultdict(list)
+    for source, normalized in session.execute(select(SourceRecord.source, SourceRecord.normalized)
+                                              .where(SourceRecord.is_latest)):
+        if source in feeds:
+            rows[feeds[source]].append(normalized)
+    return rows
 
 
 def _phonetic(party) -> str:
@@ -66,10 +74,7 @@ def recompute(session: Session, strict_decision_id: int | None = None) -> dict:
     """
     session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": RECOMPUTE_LOCK})
 
-    rows = defaultdict(list)
-    for source, payload in session.execute(select(SourceRecord.source, SourceRecord.payload)):
-        rows[source].append(payload)
-    eng = E.build_from_rows(rows)
+    eng = E.build_from_rows(latest_rows(session))
 
     # Stable public IDs: the same match key keeps the same P-number across rebuilds.
     existing = {p.match_key: p for p in session.scalars(select(Property))}

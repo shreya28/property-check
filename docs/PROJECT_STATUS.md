@@ -1,0 +1,156 @@
+# Property Check: project status and path to a live product
+
+*Written 4 December 2026 as a handover brief. Everything under "What has been done" was built and
+checked; everything under "What has to be improved" is open work.*
+
+---
+
+## 1. What the product is
+
+**Problem (Delhi, problem statement 3).** To check one property in Delhi today, a buyer, bank,
+lawyer or official has to search four separate government portals:
+
+| Portal | Holds | Searched by |
+|---|---|---|
+| DORIS | Registered deeds (mostly urban) | Registration number, party name |
+| DLRC | Rural land records (Record of Rights) | Village + khasra number |
+| CERSAI | Loans secured by banks and lenders | Borrower or asset |
+| MCA21 | Loans (charges) taken by companies | Company CIN |
+
+They share no common property ID, return different formats, and nothing links them. So fraud
+patterns (a property sold twice, or sold while a loan is still open) go unnoticed until too late.
+
+**Product.** One search box. Enter any one detail (address, owner, khasra, registration number
+or company CIN) and get one report: current owner, chain of title, every registered loan, and
+plain-language warnings where the registries disagree.
+
+**Users:** citizens and buyers, banks and lenders, government officials, and administrators.
+
+**Principles:**
+- **Read-only.** It sits on top of the official registries. It never changes a government record and never decides legal ownership.
+- **Unclear cases go to a person.** Vague records are never auto-linked; an official reviews them.
+- **Every search is accountable.** Each one needs a stated purpose and is logged, in line with India's DPDP Act, 2023.
+- **Honest about limits.** Every report says what it does not cover.
+
+---
+
+## 2. What has been done
+
+### 2.1 Working software (milestone 1, "core platform")
+
+**Stack:** Python 3.13, FastAPI, PostgreSQL 17 (with `pg_trgm`), SQLAlchemy 2, Alembic, Argon2id
+(`argon2-cffi`), and a plain HTML/CSS/JS frontend with no build step. Docker Compose runs it locally.
+About 1,750 lines of application code.
+
+**Pipeline:**
+```
+sources (CSV today) -> connectors -> source_records (raw, never rewritten)
+review_decisions ------------------> recompute() via the matching engine
+                                        -> properties, record_links, flags, property_parties (derived)
+FastAPI API -> web UI
+audit_log (append-only, enforced by a database trigger)
+```
+
+**Matching engine (record linkage):**
+- **Normalising** names and addresses: `Sec-12` and `Sector 12`, `H.No. B 214` and `B-214`, `Kr.` and `Kumar`. A sound-alike key treats spellings like Sharma/Sarma and Kapoor/Kapur as the same; honorifics and "S/o father's name" are stripped.
+- **Linking** each loan record to a property using two signals: how well the address matches, and whether the borrower owned that property on the date the loan was created.
+- **Deciding** each link as automatic, needs review, or unmatched. Vague or ambiguous records are never auto-linked.
+- **Merging** a loan filed in both CERSAI and MCA21 into one.
+- **Six warnings:** owner mismatch between the deed and the land record; a plot sold out of a khasra; a sale while the seller's loan was open; more than one active loan; CERSAI and MCA21 disagreeing on a loan amount; a loan filed with MCA21 but not CERSAI.
+- **Stable public IDs** (`P-000123`), so the same property keeps its ID across rebuilds.
+
+**Search:**
+- Works by address, owner or company name, khasra, DORIS registration number, or CIN.
+- Fuzzy name search: PostgreSQL trigram similarity picks candidates, then the engine's name rules decide.
+
+**Report:** a verdict line, key facts, warnings, ownership per deed and per land record side by
+side, the chain of title, a loans table showing which registry filed each loan, how each record
+was linked and with what confidence, and a coverage disclaimer. It can be printed or saved as a PDF.
+
+**Review queue (officials):** confirm a suggested link, pick between candidate properties, link
+by property ID, reject, or undo, with an optional note. Every decision is stored and replayed on
+each rebuild, and an invalid decision is rolled back without changing anything.
+
+**Security and privacy:**
+- Argon2id password hashing. Sessions are random 256-bit tokens, and only a SHA-256 of each is stored.
+- Cookies are `HttpOnly` and `SameSite=Strict`, and `Secure` is configurable. Every POST needs a CSRF token.
+- Accounts lock after 5 failed logins. Login errors are generic, with timing equalised so they don't reveal which emails exist.
+- Roles: `citizen` and `bank` (search and reports), `official` (plus resolving the review queue), `admin` (plus reading the audit log).
+- A stated purpose is required for every search and report view. Every sign-in, search, report view and review decision goes to `audit_log`, and a database trigger blocks UPDATE, DELETE and TRUNCATE on it.
+- Security headers: CSP, X-Frame-Options DENY, nosniff, no-referrer, no-store. No stack traces are sent to clients.
+- Configuration comes only from environment variables; there are no secrets in code, and `.dockerignore` keeps `.env` out of images.
+
+**Operations:**
+- **Command line:** `migrate`, `ingest`, `create-user` (prompts for the password; minimum 12 characters), `serve`.
+- **Dev accounts:** a seed script creates one account per role, with passwords saved to a gitignored file.
+- **Docker:** Compose runs PostgreSQL plus the app, with a healthcheck and a configurable host port.
+
+### 2.2 Verification evidence
+- **Tests:** 41 automated tests pass against a real PostgreSQL database. They cover auth (hashing, lockout, cookies, CSRF), access for every role, all 12 demo searches, warnings, stable IDs, review decisions and undo, the append-only audit log, and matching accuracy against an answer key. The tests were also mutation-checked: disabling CSRF, the role checks or the audit trigger made the matching tests fail.
+- **Accuracy:** on the synthetic dataset, 304/304 automatic links were correct, 10/10 planted warnings were caught with no false alarms, 12/12 demo searches were correct, and every review or unmatched record was kept out of automatic linking.
+- **End to end:** checked in a browser for all four roles, both natively on PostgreSQL and inside Docker.
+
+### 2.3 Data
+- **What it runs on:** a synthetic Delhi dataset of 163 properties and 314 source records across the four registries, with deliberate mess: spelling variants, abbreviated addresses, people with the same name, vague records, an orphan record, and pre-2011 loans missing from CERSAI.
+- **Answer key and demo:** an answer key for scoring, and 13 scripted demo scenarios.
+- **Synthetic only:** no real personal data has been used anywhere.
+
+### 2.4 Pitch
+A 13-slide deck with speaker notes covering the problem, solution, architecture, report, matching,
+warnings, trust and privacy, evidence and roadmap. It still has `[CONFIRM]` placeholders: team
+name, hackathon name, one sourced statistic, the ask, and a contact.
+
+---
+
+## 3. What has to be improved to become a live, useful product
+
+Ordered by what blocks real users first.
+
+### P0: blockers for any real use
+1. **Real data access.** There is no live connection to DORIS, DLRC, CERSAI or MCA21; only CSV connectors exist. Going live needs data-sharing agreements or official APIs/exports, plus a connector per source behind the existing interface (incremental sync, retries, schema-drift detection, source freshness shown on reports).
+   - Unknowns to confirm: whether each portal offers an API, how CERSAI's paid search would work at volume, and whether the public MCA21 index exposes property details.
+2. **Validation on real records.** The 100% accuracy is on data we generated, so it proves little. Get an anonymised real sample, build a labelled evaluation set, measure precision and recall, and tune the thresholds. Never auto-link without measured precision.
+3. **Legal and compliance.** DPDP Act 2023 obligations: purpose limitation, notice, retention and deletion, grievance officer, data processing agreements. The terms must say the report is not legal title verification. Decide who may search whom: should a citizen be able to search any person's name, or only a property? Secure the Revenue Department's agreement on use.
+4. **Production security.** HTTPS everywhere, two-factor login for officials and admins, single sign-on for government and bank users, per-IP rate limiting and bot protection on search, secrets in a secret manager, dependency and vulnerability scanning, and a third-party penetration test.
+5. **Hosting.** A managed PostgreSQL with backups and tested point-in-time restore, an environment in India (data residency to confirm), staging and production separation, CI/CD with tests on every change, and monitoring and alerting with error tracking.
+
+### P1: needed for real scale and usefulness
+6. **Scale.** Today every review decision rebuilds the whole database. Change to incremental recompute per affected property, a background job queue, and a search index such as OpenSearch for millions of records. Load-test.
+7. **Indian-language support.** Hindi and Devanagari names and addresses, transliteration between scripts, and text recognition for scanned older deeds.
+8. **Wider coverage.** Court cases (e-Courts, DRT), property-tax dues (MCD), DDA lease and freehold status, ULPIN (Bhu-Aadhaar) as a common key, and registered rent agreements.
+9. **Account management.** Admin screens for users, invitations, password reset by email, organisation accounts for banks with seats, and access reviews.
+10. **Review-queue tools.** Assignment, two-person approval for high-value links, a queue-age service level, and bulk actions.
+
+### P2: product polish and growth
+11. **Report quality:** a printable certified-style PDF with a timestamp and data-freshness stamp; alerts when a watched property changes; an API for banks' loan systems.
+12. **Accessibility and devices:** a WCAG 2.1 AA audit, a mobile-first layout check, and Hindi user-interface text.
+13. **Pricing and operations:** a free tier for citizens and paid bank or enterprise access are possibilities, **not decided**; a support process; analytics that respect privacy.
+14. **Audit-log lifecycle:** retention, archiving, and admin search and export.
+
+---
+
+## 4. Open decisions (for the team, not for a coding tool)
+- Who is the first customer to pilot with: a bank, a sub-registrar office, or citizens?
+- Which data source comes first, and through what agreement?
+- Where it is hosted, and data-residency requirements.
+- The legal entity that operates it and owns the data agreements.
+- Whether name search is allowed for citizens at all, given privacy.
+
+---
+
+## 5. Instructions for the assistant reading this
+
+Use this brief to write a **sequence of implementation prompts for a coding agent**, one prompt
+per milestone, in the P0 → P1 → P2 order above. For each prompt:
+- **Goal and scope:** what's in and what's out.
+- **Code areas affected:** the modules in section 2.1 it touches.
+- **Acceptance criteria and tests:** concrete and checkable, plus how to verify in a browser or with the API.
+- **Security and DPDP:** the considerations specific to that milestone.
+- **Ground rules:**
+  - Never invent real data, customers or metrics.
+  - Use only synthetic or properly anonymised data in development.
+  - Keep the read-only, human-in-the-loop and audit-everything principles.
+
+Where a milestone depends on an external agreement (data access, legal), write the prompt for the
+engineering part and list the non-engineering prerequisites separately, rather than assuming
+they are done.

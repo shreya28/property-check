@@ -25,5 +25,24 @@ services:
     ports:
       - "127.0.0.1:${PC_HOST_PORT:-8000}:8000"
 
+  # Runs queued, retried and scheduled source syncs, so syncs never block web requests.
+  # Starts after the app is healthy, i.e. after the app has applied migrations.
+  worker:
+    build: .
+    command: ["property-check", "worker"]
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      PC_DATABASE_URL: postgresql+psycopg://property_check:${POSTGRES_PASSWORD}@db/property_check
+      # Source connector settings (see docs/CONNECTORS.md), e.g.:
+      # PC_DORIS_SYNC_INTERVAL_MINUTES: "60"
+      # PC_DORIS_CONNECTOR: api
+      # PC_DORIS_API_BASE_URL: https://...      only once official access exists
+      # PC_DORIS_API_TOKEN: ${PC_DORIS_API_TOKEN}   from a secrets manager, never committed
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
 volumes:
   pgdata:

@@ -22,8 +22,11 @@ createdb property_check
 .venv/bin/property-check migrate
 .venv/bin/property-check ingest  # loads data/demo
 .venv/bin/property-check create-user --email you@example.org --name "Your Name" --role admin
-.venv/bin/property-check serve   # http://127.0.0.1:8000
+.venv/bin/property-check serve --with-worker   # http://127.0.0.1:8000, plus background syncs
 ```
+
+Data sources are explained in [docs/CONNECTORS.md](docs/CONNECTORS.md): how each connector works,
+sync tracking, configuration, adding a source, and the official access still required.
 
 Roles: `citizen` and `bank` can search and read reports; `official` can also resolve
 the review queue; `admin` can view the review queue and the audit log. There are no
@@ -46,7 +49,7 @@ PC_HOST_PORT=8000   # the port on this machine; change it if 8000 is taken
 Then:
 
 ```bash
-docker compose up -d --build                     # migrations run on start-up
+docker compose up -d --build                     # app (runs migrations) + background sync worker
 docker compose exec app property-check ingest    # load the demo data
 docker compose exec app property-check create-user --email you@example.org --name "Your Name" --role admin
 ```
@@ -63,15 +66,18 @@ data; `docker compose down -v` also deletes the database volume.
 The suite runs against a real PostgreSQL database, which it **drops and recreates**.
 It refuses to run unless the database name contains `test`. It covers auth (hashing,
 lockout, cookies, CSRF), role access, all 12 demo searches, warnings, stable IDs,
-review decisions and undo, the append-only audit log, and matching accuracy against
-the answer key.
+review decisions and undo, the append-only audit log, matching accuracy against the
+answer key, and the connector framework: pagination, retries, auth failures, schema
+changes, rejected records, versioned evidence, incremental and background syncs.
 
 `tools/evaluate.py data/demo` prints the full matching scorecard.
 
 ## How it fits together
 
 ```
-sources (CSV today)  ->  connectors  ->  source_records          (raw, never rewritten)
+sources (CSV today)  ->  connectors  ->  sync  ->  source_records   (every version kept; DB trigger
+                         (CSV / API)     (validate,                 blocks edits and deletes)
+                                          track runs)
                                               |
 review_decisions  ------------------------>  recompute()  ->  properties, record_links,
                                               (matching engine)    flags, property_parties
@@ -85,7 +91,8 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
 | Path | What |
 |---|---|
 | `src/property_check/matching/` | Record linkage engine: normalisation, matching, loan dedupe, warnings |
-| `src/property_check/connectors.py` | Source connectors (CSV now; live feeds implement the same interface) |
+| `src/property_check/connectors/` | Connector interface, CSV and HTTP adapters, schemas, registry, one module per source |
+| `src/property_check/sync.py` | Transactional syncs, schema-change blocking, retries, background worker, source status |
 | `src/property_check/pipeline.py` | Ingest and recompute, inside one transaction under an advisory lock |
 | `src/property_check/auth.py` | Argon2id passwords, DB-backed sessions, CSRF, lockout, roles |
 | `src/property_check/api.py` | HTTP API, security headers, static UI |
@@ -102,7 +109,7 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
 - **No secrets in code:** configuration comes only from environment variables (`.env.example`).
 
 ## What's not done
-- **Live data:** read-only feeds or agreements for DORIS, DLRC, CERSAI and MCA21. Only CSV connectors exist.
+- **Live data:** the connector framework is ready, but there is no official access to DORIS, DLRC, CERSAI or MCA21 yet, so every source still runs on CSV. See [docs/CONNECTORS.md](docs/CONNECTORS.md#7-external-permissions-still-required).
 - **Scale:** the full recompute on each change is fine for the demo (well under a second) but not for city-scale data. It needs incremental, per-property recompute.
 - **Language:** no Hindi or Devanagari support, and no text recognition for older deeds.
 - **Coverage:** no court cases, property-tax dues, DDA lease status or ULPIN.
