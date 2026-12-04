@@ -81,7 +81,7 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": "Something went wrong on the server."}, status_code=500)
 
     for path, (name, ctype) in STATIC.items():
-        app.add_api_route(path, (lambda n=name, c=ctype: FileResponse(WEB / n, media_type=c)), methods=["GET"],
+        app.add_api_route(path, (lambda n=name, c=ctype: FileResponse(WEB / n, media_type=c)), methods=["GET", "HEAD"],
                           include_in_schema=False)
 
     @app.get("/healthz", include_in_schema=False)

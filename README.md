@@ -33,6 +33,27 @@ For local development only, `.venv/bin/python tools/seed_dev_users.py` creates o
 per role with random passwords and writes them to `.dev-accounts.txt` (gitignored, owner-only).
 It refuses to run while `PC_COOKIE_SECURE` is true.
 
+## Run it with Docker
+
+Needs Docker Desktop (or any Docker engine with Compose v2). Add these two lines to `.env` first;
+`.env` is gitignored, and `.dockerignore` keeps it out of the image:
+
+```bash
+POSTGRES_PASSWORD=<a long random string>
+PC_HOST_PORT=8000   # the port on this machine; change it if 8000 is taken
+```
+
+Then:
+
+```bash
+docker compose up -d --build                     # migrations run on start-up
+docker compose exec app property-check ingest    # load the demo data
+docker compose exec app property-check create-user --email you@example.org --name "Your Name" --role admin
+```
+
+The app is then on `http://127.0.0.1:<PC_HOST_PORT>`. `docker compose down` stops it and keeps the
+data; `docker compose down -v` also deletes the database volume.
+
 ## Tests
 
 ```bash
@@ -88,4 +109,4 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
 - **Accounts:** no self-service password reset or admin user screens (users come from the CLI), no single sign-on, no two-factor login.
 - **Rate limiting:** only per-account lockout. Per-IP rate limiting belongs in front of the app.
 - **Retention:** no retention or archiving policy for `audit_log` yet. It holds search terms, which can be personal data under the DPDP Act, 2023.
-- **Docker:** `Dockerfile` and `docker-compose.yml` are written but **not yet tested**.
+- **TLS:** the Docker stack serves plain HTTP on 127.0.0.1. Any shared deployment needs TLS in front of it and `PC_COOKIE_SECURE=true`.

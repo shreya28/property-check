@@ -1,5 +1,5 @@
-# Local stack. Not yet tested: written without Docker available. Verify before relying on it.
-# Put POSTGRES_PASSWORD in a .env file next to this one (never commit it).
+# Local stack: PostgreSQL + the app. Put POSTGRES_PASSWORD in the .env next to this file
+# (gitignored; never commit it). PC_HOST_PORT picks the port on this machine (default 8000).
 services:
   db:
     image: postgres:16
@@ -23,7 +23,7 @@ services:
       PC_DATABASE_URL: postgresql+psycopg://property_check:${POSTGRES_PASSWORD}@db/property_check
       PC_COOKIE_SECURE: "false"   # local http only; put TLS in front and set true anywhere else
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${PC_HOST_PORT:-8000}:8000"
 
 volumes:
   pgdata:

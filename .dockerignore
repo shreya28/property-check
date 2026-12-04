@@ -1,0 +1,8 @@
+# Keep secrets and local state out of the build context.
+.env
+.dev-accounts.txt
+.venv/
+.git/
+.pytest_cache/
+**/__pycache__/
+*.egg-info/

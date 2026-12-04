@@ -16,11 +16,21 @@ from sqlalchemy import select
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def project_root() -> Path:
+    """Where alembic.ini and migrations/ live: the working directory (a deployed install,
+    e.g. /app in the container), else the source checkout (an editable dev install)."""
+    for candidate in (Path.cwd(), ROOT):
+        if (candidate / "alembic.ini").exists() and (candidate / "migrations").is_dir():
+            return candidate
+    sys.exit("Can't find alembic.ini and migrations/. Run this from the project folder.")
+
+
 def migrate(url: str | None = None) -> None:
     from alembic import command
     from alembic.config import Config
-    cfg = Config(str(ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(ROOT / "migrations"))
+    root = project_root()
+    cfg = Config(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "migrations"))
     if url:
         cfg.attributes["url"] = url
     command.upgrade(cfg, "head")

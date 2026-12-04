@@ -60,3 +60,4 @@ def test_security_headers_on_every_response(client):
     assert "default-src 'self'" in r.headers["content-security-policy"]
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["x-content-type-options"] == "nosniff"
+    assert client.head("/").status_code == 200  # uptime checkers often send HEAD
