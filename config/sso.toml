@@ -1,0 +1,34 @@
+# Organisation single sign-on (docs/SECURITY.md#single-sign-on).
+#
+# OFF until an organisation's identity provider is set up with that organisation. No provider,
+# client id or secret ships with Property Check; never invent one. Users are never created by
+# SSO: an administrator creates the user and links them to the organisation first.
+#
+# Secrets never go in this file. client_secret_env names a secret (PC_SSO_...) read from the
+# environment, a *_FILE path, PC_SECRETS_DIR, or a secrets manager.
+
+enabled = false
+
+# Example (commented out). Copy, fill in from the organisation's identity provider, then set
+# enabled = true above and restart.
+#
+# [[providers]]
+# id = "demo-bank"                                   # lower-case letters, digits, hyphens
+# type = "oidc"                                      # oidc | oauth2 | saml (saml: adapter not built yet)
+# display_name = "Demo Bank staff sign-in"
+# organisation = "Demo Bank (synthetic)"             # users must already belong to this organisation
+# issuer = "https://login.demo-bank.example"         # discovery: <issuer>/.well-known/openid-configuration
+# client_id = "property-check"
+# client_secret_env = "PC_SSO_DEMO_BANK_CLIENT_SECRET"
+# allowed_email_domains = ["demo-bank.example"]
+# scopes = ["openid", "email", "profile"]
+# trust_idp_mfa = false                              # true: an amr claim with "mfa" counts as two-factor
+# email_verified_by_provider = false                 # true only if the provider never issues unverified emails
+#
+# Plain OAuth 2.0 (no OpenID Connect) instead needs:
+# type = "oauth2"
+# authorization_endpoint = "https://..."
+# token_endpoint = "https://..."
+# userinfo_endpoint = "https://..."
+# email_field = "email"
+# subject_field = "sub"

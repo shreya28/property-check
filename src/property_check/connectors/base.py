@@ -15,7 +15,6 @@ touch the database, the matching engine or other sources. The sync engine
 
 Errors say whether a retry can help (TransientError) or not (everything else).
 """
-import os
 import random
 import re
 import time
@@ -112,7 +111,8 @@ class AuthConfig:
     header: str = "Authorization"     # for type=header, e.g. X-Api-Key
 
     def secret(self) -> str | None:
-        return os.environ.get(self.secret_env) if self.secret_env else None
+        from .. import secretstore
+        return secretstore.get(self.secret_env) if self.secret_env else None
 
 
 @dataclass

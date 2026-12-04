@@ -3,13 +3,15 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import audit, governance, privacy, retention
-from .auth import Principal, current_principal, require_csrf, require_roles
+from . import audit, auth, governance, privacy, retention
+from .auth import Principal, current_principal, require_csrf, require_mfa_session, require_roles
+from .config import get_settings
 from .db import get_db
+from .schemas import StrictModel
 from .models import (ORG_KINDS, GovernancePolicy, NoticeAcknowledgement, Organisation, PrivacyIncident,
                      RetentionRun, User)
 
@@ -20,11 +22,18 @@ def admin_write(p: Principal = Depends(require_csrf)) -> Principal:
     return p
 
 
-class AckIn(BaseModel):
+def admin_privilege_write(p: Principal = Depends(require_mfa_session)) -> Principal:
+    """Changes to who can access what (organisation links, suspensions) need a two-factor session."""
+    if p.user.role != "admin":
+        raise HTTPException(403, "Only an administrator can do this.")
+    return p
+
+
+class AckIn(StrictModel):
     version: str = Field(min_length=1, max_length=40)
 
 
-class RequestIn(BaseModel):
+class RequestIn(StrictModel):
     kind: Literal["access", "correction", "erasure", "grievance"]
     subject: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=1, max_length=4000)
@@ -33,48 +42,48 @@ class RequestIn(BaseModel):
     property_id: str | None = Field(default=None, max_length=16)
 
 
-class TextIn(BaseModel):
+class TextIn(StrictModel):
     note: str = Field(min_length=1, max_length=4000)
 
 
-class DocIn(BaseModel):
+class DocIn(StrictModel):
     filename: str = Field(min_length=1, max_length=200)
     content_base64: str = Field(min_length=1, max_length=7_200_000)   # 5 MB once decoded
 
 
-class StatusIn(BaseModel):
+class StatusIn(StrictModel):
     status: Literal["in_progress", "awaiting_requester", "resolved", "rejected"]
     note: str = Field(default="", max_length=4000)
     outcome_code: str = Field(default="", max_length=32)
 
 
-class NoteIn(BaseModel):
+class NoteIn(StrictModel):
     note: str = Field(min_length=1, max_length=4000)
     internal: bool = False
 
 
-class NameIn(BaseModel):
+class NameIn(StrictModel):
     display_name: str = Field(min_length=1, max_length=120)
     note: str = Field(min_length=1, max_length=4000)
 
 
-class PolicyIn(BaseModel):
+class PolicyIn(StrictModel):
     policy: dict
     note: str = Field(min_length=1, max_length=1000)
 
 
-class RetentionIn(BaseModel):
+class RetentionIn(StrictModel):
     note: str = Field(min_length=1, max_length=1000)
     confirm: bool = False
 
 
-class HoldIn(BaseModel):
+class HoldIn(StrictModel):
     reason: str = Field(min_length=1, max_length=2000)
     user_email: str | None = Field(default=None, max_length=254)
     category: str | None = Field(default=None, max_length=32)
 
 
-class IncidentIn(BaseModel):
+class IncidentIn(StrictModel):
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=1, max_length=8000)
     severity: Literal["low", "medium", "high", "critical"]
@@ -83,29 +92,29 @@ class IncidentIn(BaseModel):
     affected_estimate: int | None = None
 
 
-class IncidentUpdateIn(BaseModel):
+class IncidentUpdateIn(StrictModel):
     note: str = Field(min_length=1, max_length=4000)
     status: Literal["open", "investigating", "contained", "resolved", "closed"] | None = None
     board_notified: bool = False
     principals_notified: bool = False
 
 
-class ReviewIn(BaseModel):
+class ReviewIn(StrictModel):
     days: int = Field(30, ge=1, le=365)
     note: str = Field(min_length=1, max_length=4000)
 
 
-class OrgIn(BaseModel):
+class OrgIn(StrictModel):
     name: str = Field(min_length=2, max_length=160)
     kind: Literal["bank", "government", "law_firm", "platform", "other"]
 
 
-class OrgActiveIn(BaseModel):
+class OrgActiveIn(StrictModel):
     active: bool
     note: str = Field(min_length=1, max_length=500)
 
 
-class UserOrgIn(BaseModel):
+class UserOrgIn(StrictModel):
     email: str = Field(min_length=3, max_length=254)
     organisation_id: int | None = None
     note: str = Field(min_length=1, max_length=500)
@@ -199,7 +208,8 @@ def register(app: FastAPI) -> None:
         db.commit()
         return privacy.request_json(db, req, p.user)
 
-    @app.post("/api/privacy/requests/{ref}/documents", status_code=201)
+    @app.post("/api/privacy/requests/{ref}/documents", status_code=201,
+              max_body_size=get_settings().max_upload_body_bytes)
     def upload(ref: str, body: DocIn, request: Request, p: Principal = Depends(require_csrf),
                db: Session = Depends(get_db)):
         try:
@@ -220,7 +230,8 @@ def register(app: FastAPI) -> None:
             _err(e)
         db.commit()
         return Response(doc.content, media_type=doc.content_type, headers={
-            "Content-Disposition": f'attachment; filename="{doc.filename}"', "X-Content-Type-Options": "nosniff"})
+            "Content-Disposition": f'attachment; filename="{doc.filename}"', "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'"})
 
     # ---------------------------------------------------------------- administrators
     @app.get("/api/admin/privacy/overview")
@@ -451,7 +462,7 @@ def register(app: FastAPI) -> None:
         return {"id": org.id}
 
     @app.post("/api/admin/organisations/{org_id}/active")
-    def org_active(org_id: int, body: OrgActiveIn, request: Request, p: Principal = Depends(admin_write),
+    def org_active(org_id: int, body: OrgActiveIn, request: Request, p: Principal = Depends(admin_privilege_write),
                    db: Session = Depends(get_db)):
         org = db.get(Organisation, org_id)
         if org is None:
@@ -459,12 +470,16 @@ def register(app: FastAPI) -> None:
         org.is_active = body.active
         audit.record(db, action="organisation_activated" if body.active else "organisation_suspended", user=p.user,
                      purpose="privacy_admin", query=f"organisation {org.id} ({org.name})", outcome=body.note,
-                     request=request)
+                     request=request, details={"severity": "high", "privilege_change": True})
+        if not body.active:   # a suspended organisation's users lose access now, not at their next sign-in
+            for uid in db.scalars(select(User.id).where(User.organisation_id == org.id)).all():
+                auth.revoke_all(db, uid)
         db.commit()
         return {"ok": True}
 
     @app.post("/api/admin/users/organisation")
-    def user_org(body: UserOrgIn, request: Request, p: Principal = Depends(admin_write), db: Session = Depends(get_db)):
+    def user_org(body: UserOrgIn, request: Request, p: Principal = Depends(admin_privilege_write),
+                 db: Session = Depends(get_db)):
         u = db.scalar(select(User).where(User.email == body.email.strip().lower()))
         if u is None or u.erased_at:
             raise HTTPException(404, "No such user.")
@@ -475,9 +490,14 @@ def register(app: FastAPI) -> None:
             raise HTTPException(400, "Officials can only belong to a government organisation.")
         if u.role == "bank" and org is not None and org.kind not in ("bank", "law_firm", "other"):
             raise HTTPException(400, "Bank users can't belong to a government organisation.")
+        before = u.organisation_id
         u.organisation_id = org.id if org else None
         audit.record(db, action="user_organisation_changed", user=p.user, purpose="privacy_admin", query=u.email,
-                     outcome=f"-> {org.name if org else '(none)'} | {body.note}", request=request)
+                     outcome=f"-> {org.name if org else '(none)'} | {body.note}", request=request,
+                     details={"severity": "high", "privilege_change": True, "from": before,
+                              "to": u.organisation_id})
+        if before != u.organisation_id:   # access changes: end the user's sessions
+            auth.revoke_all(db, u.id)
         db.commit()
         return {"ok": True}
 

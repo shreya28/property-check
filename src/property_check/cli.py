@@ -23,6 +23,15 @@ Command line.
   property-check privacy read-archive FILE       decrypt an archive (needs PC_ARCHIVE_KEY)
   property-check org list | create --name N --kind K | assign --email E --org NAME|none
   property-check create-user --email E --name N --role R [--org NAME]   (asks for the password)
+  property-check security-audit [--online] [--json] [--no-db]
+                                                 check security settings, secrets, database guards and
+                                                 dependencies (never prints secret values); --online runs pip-audit
+  property-check security new-mfa-key            print a new key for PC_MFA_ENCRYPTION_KEYS
+  property-check security rotate-mfa-keys        re-encrypt two-factor secrets with the newest key
+  property-check security mfa-reset --email E --note WHY      remove a user's two-factor (they set it up again)
+  property-check security unlock --email E --note WHY         clear a sign-in lockout
+  property-check security revoke-sessions --email E --note WHY   end all of a user's sessions
+  property-check security sessions [--email E]   list active sessions
   property-check serve [--host H] [--port P]     run the web app
 """
 import argparse
@@ -138,6 +147,20 @@ def main(argv: list[str] | None = None) -> None:
     p_user.add_argument("--name", required=True)
     p_user.add_argument("--role", required=True, choices=["citizen", "bank", "official", "admin"])
     p_user.add_argument("--org", help="organisation name (required for bank and official users)")
+    p_sa = sub.add_parser("security-audit", help="check the security configuration")
+    p_sa.add_argument("--online", action="store_true", help="also run pip-audit (needs network access)")
+    p_sa.add_argument("--json", action="store_true")
+    p_sa.add_argument("--no-db", action="store_true", help="skip the database checks")
+    p_sec = sub.add_parser("security", help="two-factor keys, lockouts and sessions")
+    secsub = p_sec.add_subparsers(dest="scmd", required=True)
+    secsub.add_parser("new-mfa-key")
+    secsub.add_parser("rotate-mfa-keys")
+    for name in ("mfa-reset", "unlock", "revoke-sessions"):
+        sp = secsub.add_parser(name)
+        sp.add_argument("--email", required=True)
+        sp.add_argument("--note", required=True)
+    p_ss = secsub.add_parser("sessions")
+    p_ss.add_argument("--email")
     p_srv = sub.add_parser("serve")
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8000)
@@ -320,6 +343,13 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"{h.at:%Y-%m-%d %H:%M} {h.source:<7} {h.source_ref:<24} {h.cause:<23} "
                           f"{h.old_status or '-'}/{h.old_property or '-'} -> {h.new_status or '-'}/"
                           f"{h.new_property or '-'}  (algorithm {h.algorithm_version}, config {h.config_id})")
+    elif args.cmd == "security-audit":
+        from . import secaudit
+        findings = secaudit.run(online=args.online, with_db=not args.no_db)
+        print(secaudit.report(findings, as_json=args.json))
+        sys.exit(1 if any(f.severity == secaudit.HIGH for f in findings) else 0)
+    elif args.cmd == "security":
+        _security_cmd(args)
     elif args.cmd == "privacy":
         _privacy_cmd(args)
     elif args.cmd == "org":
@@ -354,18 +384,96 @@ def main(argv: list[str] | None = None) -> None:
             s.commit()
         print(f"Created {args.role} {email}.")
     elif args.cmd == "serve":
+        import logging
+
         import uvicorn
+
+        from . import logsafe, secaudit
         from .api import create_app
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        logsafe.install()
+        secaudit.check_startup(logging.getLogger("property_check"))   # production refuses unsafe settings
         if args.with_worker:
-            import logging
             import threading
             from .sync import worker
-            logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
             threading.Thread(target=worker, name="sync-worker", daemon=True).start()
-        config = uvicorn.Config(create_app(), host=args.host, port=args.port, proxy_headers=True)
-        import logging
-        logging.getLogger("uvicorn.access").addFilter(StripQueryFilter())  # after uvicorn sets up logging
-        uvicorn.Server(config).run()
+        config = uvicorn.Config(create_app(), host=args.host, port=args.port, proxy_headers=True,
+                                forwarded_allow_ips=get_settings().trusted_proxies, server_header=False,
+                                limit_concurrency=200, timeout_keep_alive=5, h11_max_incomplete_event_size=16384)
+        server = uvicorn.Server(config)
+        config.load()           # sets up uvicorn's loggers, so the filters below attach to its handlers
+        logging.getLogger("uvicorn.access").addFilter(StripQueryFilter())
+        logsafe.install()
+        server.run()
+
+
+def latest_revision() -> str | None:
+    """The newest migration in migrations/versions (for security-audit)."""
+    try:
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+        root = project_root()
+        cfg = Config(str(root / "alembic.ini"))
+        cfg.set_main_option("script_location", str(root / "migrations"))
+        return ScriptDirectory.from_config(cfg).get_current_head()
+    except (SystemExit, Exception):
+        return None
+
+
+def _security_cmd(args) -> None:
+    from . import db, mfa, security
+    from .auth import revoke_all
+    from .models import User, UserSession
+    if args.scmd == "new-mfa-key":
+        print("Add this key to the FRONT of PC_MFA_ENCRYPTION_KEYS (comma-separated, newest first) in your "
+              "secrets manager, restart, then run `property-check security rotate-mfa-keys`.")
+        print(mfa.new_key())
+        return
+    with db.session() as s:
+        if args.scmd == "rotate-mfa-keys":
+            try:
+                n = mfa.rotate_keys(s)
+            except mfa.MFAError as e:
+                sys.exit(e.message)
+            security.event(s, "mfa_keys_rotated", outcome=f"{n} two-factor secret(s) re-encrypted with the newest key",
+                           details={"by": "cli", "rows": n})
+            s.commit()
+            print(f"Re-encrypted {n} two-factor secret(s). Once every app process uses the new key list, "
+                  "remove the old key from PC_MFA_ENCRYPTION_KEYS.")
+            return
+        if args.scmd == "sessions":
+            from datetime import datetime, timezone
+            q = (select(UserSession, User.email).join(User, User.id == UserSession.user_id)
+                 .where(UserSession.replaced_at.is_(None), UserSession.expires_at > datetime.now(timezone.utc)))
+            if args.email:
+                q = q.where(User.email == args.email.strip().lower())
+            for sess, email in s.execute(q.order_by(UserSession.started_at)).all():
+                flags = ",".join(sess.suspicious or []) or "-"
+                print(f"{email:<36} {sess.family_id}  started {sess.started_at:%Y-%m-%d %H:%M}  ip {sess.ip or '-':<15} "
+                      f"mfa {'yes' if sess.mfa_verified_at else 'no':<3}  flags {flags}")
+            return
+        u = s.scalar(select(User).where(User.email == args.email.strip().lower()))
+        if u is None:
+            sys.exit("No such user.")
+        if args.scmd == "mfa-reset":
+            mfa.disable(s, u)
+            n = revoke_all(s, u.id)
+            security.event(s, "mfa_reset", severity="high", query=u.email,
+                           outcome=f"two-factor removed from the command line | {args.note}",
+                           details={"by": "cli", "sessions_ended": n, "privilege_change": True})
+            msg = f"Two-factor removed for {u.email}; {n} session row(s) ended. They must set it up at next sign-in."
+        elif args.scmd == "unlock":
+            u.locked_until, u.failed_logins = None, 0
+            security.event(s, "user_unlocked", severity="warning", query=u.email, outcome=args.note,
+                           details={"by": "cli", "privilege_change": True})
+            msg = f"Unlocked {u.email}."
+        else:
+            n = revoke_all(s, u.id)
+            security.event(s, "sessions_revoked_all", severity="warning", query=u.email,
+                           outcome=f"from the command line | {args.note}", details={"by": "cli", "rows": n})
+            msg = f"Ended {n} session row(s) for {u.email}."
+        s.commit()
+        print(msg)
 
 
 def _privacy_cmd(args) -> None:

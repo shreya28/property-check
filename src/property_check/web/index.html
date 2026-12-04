@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
   <script src="/privacy.js" defer></script>
+  <script src="/security.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -24,6 +25,8 @@
         <a href="#sources" data-tab="sources" hidden>Sources</a>
         <a href="#privacy" data-tab="privacy">Privacy</a>
         <a href="#padmin" data-tab="padmin" hidden>Privacy admin</a>
+        <a href="#security" data-tab="security">Security</a>
+        <a href="#sadmin" data-tab="sadmin" hidden>Security admin</a>
       </nav>
       <div class="userbox" id="userbox" hidden>
         <span class="user-name" id="user-name"></span>
@@ -58,6 +61,23 @@
         </div>
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="btn btn-primary" id="login-btn">Sign in</button>
+        <div id="sso-options" class="sso-options" hidden></div>
+      </form>
+    </section>
+
+    <!-- Sign in, step 2: two-factor code -->
+    <section id="view-mfa" class="view" hidden aria-labelledby="mfa-title">
+      <form id="mfa-form" class="search-card login-card" novalidate>
+        <h1 id="mfa-title">Two-factor code</h1>
+        <p class="lede">Enter the 6-digit code from your authenticator app. Lost your phone? Enter one of your
+          recovery codes instead.</p>
+        <div class="field">
+          <label for="mfa-code" class="label">Code</label>
+          <input id="mfa-code" class="input-lg" type="text" inputmode="numeric" autocomplete="one-time-code"
+                 required maxlength="24" pattern="[A-Za-z0-9 -]*">
+        </div>
+        <p id="mfa-error" class="form-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary" id="mfa-btn">Verify</button>
       </form>
     </section>
 
@@ -158,6 +178,28 @@
       <nav class="subtabs" id="padmin-tabs" aria-label="Privacy administration sections"></nav>
       <p id="padmin-status" class="status-msg" role="status" aria-live="polite" hidden></p>
       <div id="padmin-body"></div>
+    </section>
+
+    <!-- Account security -->
+    <section id="view-security" class="view" hidden aria-labelledby="security-title">
+      <div class="view-head">
+        <h1 id="security-title">Security</h1>
+        <p class="lede">Two-factor authentication, where you're signed in, and recent sign-in activity.</p>
+      </div>
+      <p id="security-status" class="status-msg" role="status" aria-live="polite" hidden></p>
+      <div id="security-body"></div>
+    </section>
+
+    <!-- Security administration -->
+    <section id="view-sadmin" class="view" hidden aria-labelledby="sadmin-title">
+      <div class="view-head">
+        <h1 id="sadmin-title">Security administration</h1>
+        <p class="lede">Security events, users, two-factor and sessions. Opening this page is itself recorded
+          in the audit log.</p>
+      </div>
+      <nav class="subtabs" id="sadmin-tabs" aria-label="Security administration sections"></nav>
+      <p id="sadmin-status" class="status-msg" role="status" aria-live="polite" hidden></p>
+      <div id="sadmin-body"></div>
     </section>
 
     <!-- Data sources -->

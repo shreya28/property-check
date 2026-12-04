@@ -23,7 +23,7 @@ from pathlib import Path
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
-from . import audit
+from . import audit, secretstore
 from .governance import CATEGORIES, Policy
 from .models import (AuditEntry, LegalHold, PrivacyRequest, RetentionRun, ReviewDecision, SourceRecord,
                      UploadedDocument, User)
@@ -107,7 +107,7 @@ def _rows(session: Session, key, cat, cutoff) -> list:
 
 # ---------------------------------------------------------------- archives
 def archive_key() -> bytes | None:
-    k = os.environ.get("PC_ARCHIVE_KEY", "").strip()
+    k = (secretstore.get("PC_ARCHIVE_KEY") or "").strip()
     return k.encode() if k else None
 
 

@@ -31,6 +31,9 @@ from .retention import REDACTED
 
 MAX_DOC_BYTES = 5 * 1024 * 1024
 MAX_DOCS_PER_REQUEST = 5
+# Active PDF content (scripts, launch actions, embedded files, XFA forms). Defence in depth: downloads are
+# also sent as attachments with nosniff and a sandbox CSP.
+PDF_ACTIVE = re.compile(rb"/(?:JavaScript|JS|Launch|EmbeddedFile|RichMedia|XFA)\b")
 DOC_TYPES = {b"%PDF-": "application/pdf", b"\x89PNG\r\n\x1a\n": "image/png", b"\xff\xd8\xff": "image/jpeg"}
 OUTCOMES = {
     "access": ("data_provided", "not_found"),
@@ -215,6 +218,9 @@ def add_document(session, user, req, filename: str, content_b64: str, request=No
     ctype = next((t for magic, t in DOC_TYPES.items() if data.startswith(magic)), None)
     if ctype is None:   # decided by content, never by the name or a client-sent type
         raise PrivacyError("Only PDF, PNG and JPEG files are accepted.", 415)
+    if ctype == "application/pdf" and PDF_ACTIVE.search(data):
+        raise PrivacyError("PDFs with scripts, embedded files or forms aren't accepted. Print to PDF and try again.",
+                           415)
     name = re.sub(r"[^A-Za-z0-9._ -]", "_", (filename or "document").strip())[:100] or "document"
     doc = UploadedDocument(request_id=req.id, uploaded_by=user.id, filename=name, content_type=ctype,
                            size=len(data), sha256=hashlib.sha256(data).hexdigest(), content=data)

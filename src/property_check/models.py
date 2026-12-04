@@ -1,6 +1,8 @@
 """
 Database tables.
 
+Security (migration 0006, see docs/SECURITY.md):
+  user_mfa, mfa_recovery_codes, login_challenges, rate_counters, user_identities; session metadata
 Source of truth (never rewritten by the pipeline):
   users, user_sessions, source_records, review_decisions, audit_log, ingest_batches
 Privacy governance (migration 0005, see docs/PRIVACY.md):
@@ -63,12 +65,78 @@ class User(Base):
 
 
 class UserSession(Base):
+    """
+    One row per session token. The cookie holds a random 256-bit token; only its SHA-256 is stored.
+    Rotation replaces the row (same family_id); the old row stays valid for a short grace period
+    so requests already in flight don't fail.
+    """
     __tablename__ = "user_sessions"
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256 of the cookie value
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     csrf_token: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))       # absolute expiry
+    family_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # sign-in time of the family
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ip: Mapped[str] = mapped_column(String(45), default="")
+    user_agent: Mapped[str] = mapped_column(String(200), default="")
+    auth_method: Mapped[str] = mapped_column(String(40), default="password")    # password | sso:<provider>
+    mfa_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    restricted: Mapped[str | None] = mapped_column(String(24))                 # mfa_enrolment: set up 2FA first
+    replaced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suspicious: Mapped[list] = mapped_column(JSONB, default=list)               # reasons, e.g. ["ip_changed"]
+
+
+class UserMFA(Base):
+    """A user's TOTP secret, encrypted with PC_MFA_ENCRYPTION_KEYS (never stored in plain text)."""
+    __tablename__ = "user_mfa"
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    secret_enc: Mapped[str | None] = mapped_column(Text)
+    pending_secret_enc: Mapped[str | None] = mapped_column(Text)
+    pending_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_step: Mapped[int] = mapped_column(BigInteger, default=0)     # newest TOTP time step used (no replay)
+
+
+class RecoveryCode(Base):
+    """Single-use recovery codes. Only a SHA-256 of each 80-bit code is stored."""
+    __tablename__ = "mfa_recovery_codes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LoginChallenge(Base):
+    """A half-finished sign-in: password accepted, two-factor code awaited; or an SSO round trip."""
+    __tablename__ = "login_challenges"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))                  # mfa | sso
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    data: Mapped[dict] = mapped_column(default=dict)
+
+
+class RateCounter(Base):
+    """Fixed-window request counters (an UNLOGGED table: fast, and losing it on a crash is harmless)."""
+    __tablename__ = "rate_counters"
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class UserIdentity(Base):
+    """Links an SSO identity (provider + subject) to a pre-provisioned user."""
+    __tablename__ = "user_identities"
+    provider: Mapped[str] = mapped_column(String(64), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class IngestBatch(Base):

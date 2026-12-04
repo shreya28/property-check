@@ -138,6 +138,16 @@ Sections 2.1 to 2.3 describe milestone 1. Since then:
   - **Incidents, access review and audit:** an incident register with a Board-report deadline flag, and per-user access review with sign-off. Admin dashboard and audit filters; reading the audit log is audited.
   - **Tests:** 242 pass (161 earlier, one tightened, plus 81 new).
   - **Not a legal certification:** every period, legal basis and the notice text need counsel.
+- **Security architecture (Milestone 4):** see `docs/SECURITY.md`.
+  - **Two-factor:** TOTP with a locally rendered QR code, ten single-use hashed recovery codes, secrets encrypted with rotatable Fernet keys, replay protection. Required for officials and admins (configurable). Un-enrolled privileged users get a restricted session that can only set it up. Privilege changes need a two-factor session.
+  - **Sessions:** hashed tokens rotated every 15 minutes, 30-minute idle timeout, 8-hour lifetime (4 for officials and admins), at most 5 per user. Users can list and end their sessions and see sign-in history. Browser or IP changes mid-session are flagged.
+  - **API protection:** per-IP and per-account limits on sign-in, two-factor, search, reports and writes (PostgreSQL counters, 429 with Retry-After). Brute-force and credential-stuffing detection, body and query-size limits, strict request schemas, extra security headers and HSTS over HTTPS. CORS is off by default.
+  - **SSO:** OIDC / OAuth2 with PKCE and full ID-token checks. Off by default, and no provider is configured. Never creates accounts. SAML is not implemented.
+  - **Secrets and logs:** secrets from the environment, `*_FILE` or a secrets directory. Log redaction. Production refuses to start with unsafe settings.
+  - **Monitoring:** security events with severity in the append-only audit log, and a Security admin dashboard (monitoring, users, sessions).
+  - **`property-check security-audit`:** configuration, dependencies (pip-audit) and database checks; never prints secret values.
+  - **Tests:** 327 pass (242 earlier plus 85 new). pip-audit found no known vulnerabilities in the installed packages (4 December 2026).
+  - **Not externally reviewed:** no penetration test yet. Alerts aren't sent anywhere. First-time two-factor enrolment relies on the password alone (see `docs/SECURITY.md`).
 
 ## 3. What has to be improved to become a live, useful product
 
@@ -148,7 +158,7 @@ Ordered by what blocks real users first.
    - Unknowns to confirm: whether each portal offers an API, how CERSAI's paid search would work at volume, and whether the public MCA21 index exposes property details.
 2. **Validation on real records.** The 100% accuracy is on data we generated, so it proves little. The evaluation framework, answer-key format and versioned thresholds now exist (`docs/MATCHING.md`). What's missing is an authorised, anonymised real sample labelled in the same format. Then measure, tune with `matching diff` and `activate`, and gate releases on `evaluate --min-precision`. Never auto-link without measured precision.
 3. **Legal and compliance.** The privacy controls now exist (Milestone 3, `docs/PRIVACY.md`), but their settings are placeholders: legal basis per activity, retention periods, notice text, response and breach timelines, grievance officer appointment, identity verification for requests, and data processing agreements all need counsel (full list in `docs/PRIVACY.md`). The terms must say the report is not legal title verification. Decide who may search whom: should a citizen be able to search any person's name, or only a property? Secure the Revenue Department's agreement on use.
-4. **Production security.** HTTPS everywhere, two-factor login for officials and admins, single sign-on for government and bank users, per-IP rate limiting and bot protection on search, secrets in a secret manager, dependency and vulnerability scanning, and a third-party penetration test.
+4. **Production security.** Two-factor, session controls, rate limiting, secrets loading and dependency scanning are built (Milestone 4, `docs/SECURITY.md`). Still needed: HTTPS in front of the app, real identity-provider details for government and bank SSO, a secrets manager in the hosting environment, alert delivery for security events, bot protection at the edge, and a third-party penetration test.
 5. **Hosting.** A managed PostgreSQL with backups and tested point-in-time restore, an environment in India (data residency to confirm), staging and production separation, CI/CD with tests on every change, and monitoring and alerting with error tracking.
 
 ### P1: needed for real scale and usefulness

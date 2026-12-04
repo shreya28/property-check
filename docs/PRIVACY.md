@@ -37,7 +37,7 @@ Classifications:
 | User accounts | personal | `users` | Retain. Changed only by correction or erasure. |
 | Search history | personal | `audit_log` (`search`, `search_denied`) | Retain, redact, or archive then redact |
 | Report access history | personal | `audit_log` (`view_report`, `report_denied`) | Retain, redact, or archive then redact |
-| Authentication events | personal | `audit_log` (`login`, `login_failed`, `logout`) | Retain, redact, or archive then redact |
+| Authentication and security events | personal | `audit_log` (`login`, `login_failed`, `logout`, and since milestone 4 the personal security events: failed two-factor codes, recovery-code use, SSO sign-ins and failures, suspicious sessions, rate limiting, unusual search, lockouts; see [SECURITY.md](SECURITY.md#security-monitoring)) | Retain, redact, or archive then redact. Administrative security actions (role changes, two-factor resets, session revocations) are never redacted. |
 | Administrative audit trail | restricted | `audit_log` (every other action) | Retain only |
 | Imported source records | personal_third_party | `source_records` | Retain only. Official records; a trigger blocks changes. |
 | Derived matching records | personal_third_party | `properties`, `property_parties`, `record_links`, `flags`, `match_decision_history` | Retain only. Rebuilt from sources. |

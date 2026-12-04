@@ -5,9 +5,9 @@ One search across Delhi's land ownership records (DORIS, DLRC) and loan registri
 one report: who owns the property, its title history, every registered loan, and
 warnings where the registries disagree.
 
-**Status: milestones 1 to 3 (core platform, matching validation, privacy governance) on
-synthetic demo data.** There are no live data feeds yet, and the privacy controls have not had
-legal review. See [What's not done](#whats-not-done).
+**Status: milestones 1 to 4 (core platform, matching validation, privacy governance, security
+architecture) on synthetic demo data.** There are no live data feeds yet, the privacy controls have not had
+legal review, and there has been no external security review. See [What's not done](#whats-not-done).
 
 ## Run it locally
 
@@ -19,12 +19,16 @@ On a Mac, [Postgres.app](https://postgresapp.com) is the simplest; its `createdb
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 cp .env.example .env            # then set PC_COOKIE_SECURE=false for local http
+.venv/bin/property-check security new-mfa-key   # put the output in .env as PC_MFA_ENCRYPTION_KEYS=...
 createdb property_check
 .venv/bin/property-check migrate
 .venv/bin/property-check ingest  # loads data/demo
 .venv/bin/property-check create-user --email you@example.org --name "Your Name" --role admin
 .venv/bin/property-check serve --with-worker   # http://127.0.0.1:8000, plus background syncs
 ```
+
+Officials and administrators must set up two-factor authentication (any authenticator app) the first
+time they sign in. Until they do, they can only reach the Security page.
 
 Data sources are explained in [docs/CONNECTORS.md](docs/CONNECTORS.md): how each connector works,
 sync tracking, configuration, adding a source, and the official access still required.
@@ -53,7 +57,12 @@ Needs Docker Desktop (or any Docker engine with Compose v2). Add these two lines
 ```bash
 POSTGRES_PASSWORD=<a long random string>
 PC_HOST_PORT=8000   # the port on this machine; change it if 8000 is taken
+PC_MFA_ENCRYPTION_KEYS=<output of `property-check security new-mfa-key`>
 ```
+
+Without `PC_MFA_ENCRYPTION_KEYS` nobody can set up two-factor, so officials and administrators can't
+get past the Security page. In a real deployment, provide it from a secrets manager instead (see
+[docs/SECURITY.md](docs/SECURITY.md#secrets)).
 
 Then:
 
@@ -88,6 +97,11 @@ rebuild consistency and a held-out synthetic dataset. Privacy tests cover purpos
 refusals, the notice gate, name-search limits, organisation isolation, every admin route by role,
 privacy request workflows, documents, erasure, legal holds, retention and encrypted archives, unsafe
 policies, the audit-log redaction trigger, append-only and no-delete tables, and policy versioning.
+Security tests cover two-factor enrolment and sign-in, wrong and replayed codes, recovery-code reuse,
+session listing, revocation, rotation, idle and absolute expiry, rate limits, brute force and credential
+stuffing, privilege escalation, unauthorised API access, organisation isolation, CSRF, input validation,
+security headers, SSO against a mock OpenID provider (bad signatures, `alg: none`, wrong audience or nonce,
+unknown users), `security-audit`, secret loading and log redaction.
 
 ## Matching quality
 
@@ -120,6 +134,23 @@ decisions, and the audit log stays append-only apart from a narrow, trigger-chec
 This is **not** a legal certification: periods, legal bases and the notice are placeholders that
 need counsel. Full details and the open legal questions are in [docs/PRIVACY.md](docs/PRIVACY.md).
 
+## Security
+
+```bash
+property-check security-audit [--online]        # configuration, dependencies (pip-audit), database checks
+property-check security new-mfa-key | rotate-mfa-keys
+property-check security mfa-reset | unlock | revoke-sessions --email … --note "why"
+property-check security sessions [--email …]
+```
+
+Two-factor (TOTP with recovery codes) is required for officials and administrators. Sessions rotate,
+time out when idle, and can be listed and ended from the **Security** tab. Sign-in, search, report and
+write requests are rate-limited per IP and per account. Security events (failed and suspicious sign-ins,
+unusual search, privilege changes, denied access, abuse) are recorded in the audit log and shown on
+**Security admin**. SSO (OIDC / OAuth2) is built but off: no identity provider is configured. With
+`PC_ENVIRONMENT=production` the app refuses to start with unsafe settings. Details, rotation procedures
+and the OWASP review are in [docs/SECURITY.md](docs/SECURITY.md).
+
 ## How it fits together
 
 ```
@@ -144,7 +175,11 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
 | `src/property_check/connectors/` | Connector interface, CSV and HTTP adapters, schemas, registry, one module per source |
 | `src/property_check/sync.py` | Transactional syncs, schema-change blocking, retries, background worker, source status |
 | `src/property_check/pipeline.py` | Ingest and recompute, inside one transaction under an advisory lock |
-| `src/property_check/auth.py` | Argon2id passwords, DB-backed sessions, CSRF, lockout, roles |
+| `src/property_check/auth.py` | Argon2id passwords, DB-backed sessions (rotation, expiry, revocation), CSRF, lockout, roles |
+| `src/property_check/mfa.py`, `security_api.py` | Two-factor, session management, security admin, SSO routes |
+| `src/property_check/ratelimit.py`, `security.py` | Rate limits and security-event detection |
+| `src/property_check/sso.py`, `config/sso.toml` | OIDC / OAuth2 single sign-on (off by default) |
+| `src/property_check/secretstore.py`, `logsafe.py`, `secaudit.py` | Secret loading, log redaction, `security-audit` |
 | `src/property_check/api.py` | HTTP API, security headers, static UI |
 | `src/property_check/search.py` | Search via PostgreSQL (`pg_trgm` shortlist, engine rules decide) |
 | `src/property_check/governance.py` | Data inventory, versioned privacy policy, purpose and access checks |
@@ -157,10 +192,11 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
 ### Security decisions
 - **Passwords:** Argon2id. Sessions are random 256-bit tokens; the database stores only a SHA-256 of each.
 - **Cookies and CSRF:** cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` unless `PC_COOKIE_SECURE=false`. Every POST also needs the session's CSRF token.
-- **Lockout:** an account locks for 15 minutes after 5 failed logins (both configurable).
+- **Lockout and rate limits:** an account locks for 15 minutes after 5 failed logins (both configurable); sign-ins, two-factor codes, searches, reports and writes are also rate-limited per IP and per account.
+- **Two-factor and sessions:** TOTP for officials and admins, single-use hashed recovery codes, encrypted TOTP secrets; sessions rotate every 15 minutes, end after 30 idle minutes or 8 hours (4 for officials and admins), and can be revoked. See [docs/SECURITY.md](docs/SECURITY.md).
 - **Purpose and audit:** every search and report view requires a purpose allowed for the user's role and organisation, and is written to `audit_log` with the user, role, organisation, purpose and IP; refusals are logged too. The database rejects DELETE and TRUNCATE on that table, and every UPDATE except a retention or erasure redaction of search, report and sign-in entries. Reading the audit log is itself audited.
 - **Review safety:** an invalid review decision is rolled back whole, so no partial state is left behind.
-- **No secrets in code:** configuration comes only from environment variables (`.env.example`).
+- **No secrets in code or logs:** secrets come from the environment, `*_FILE` files or a secrets directory (`.env.example`), and log output masks them.
 
 ## What's not done
 - **Live data:** the connector framework is ready, but there is no official access to DORIS, DLRC, CERSAI or MCA21 yet, so every source still runs on CSV. See [docs/CONNECTORS.md](docs/CONNECTORS.md#7-external-permissions-still-required).
@@ -171,8 +207,8 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
   script), but the result is approximate and not validated on real records. OCR for scanned deeds is built (Tesseract, local) but not
   yet installed or tested on real scans.
 - **Coverage:** no court cases, property-tax dues, DDA lease status or ULPIN.
-- **Accounts:** no self-service password reset or admin user screens (users come from the CLI), no single sign-on, no two-factor login.
+- **Accounts:** no self-service password reset; users are still created from the CLI. Single sign-on is built but no identity provider is configured, and SAML isn't implemented. No passkeys (TOTP only).
+- **Security:** no external penetration test or audit. Security events are recorded and shown on the dashboard but not sent to email or a pager. See [docs/SECURITY.md](docs/SECURITY.md#known-limitations).
 - **Privacy, legal:** the privacy controls are built but every period, legal basis and the notice text are placeholders. No grievance officer is appointed, and people who aren't users (owners) have no request channel yet. See [docs/PRIVACY.md](docs/PRIVACY.md#unresolved-legal-prerequisites).
-- **Rate limiting:** only per-account lockout. Per-IP rate limiting belongs in front of the app.
 - **Retention:** no retention or archiving policy for `audit_log` yet. It holds search terms, which can be personal data under the DPDP Act, 2023.
 - **TLS:** the Docker stack serves plain HTTP on 127.0.0.1. Any shared deployment needs TLS in front of it and `PC_COOKIE_SECURE=true`.

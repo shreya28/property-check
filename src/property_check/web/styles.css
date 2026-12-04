@@ -288,3 +288,15 @@ code { font-family: var(--mono); font-size: .85em; }
 #privacy-body .panel, #padmin-body .panel { background: var(--surface); padding: 16px 18px; box-shadow: var(--shadow); }
 #privacy-body .panel h2, #padmin-body .panel h2 { margin: 0 0 .5rem; font-size: 1.15rem; }
 #privacy-body .callout, #padmin-body .callout, .callout:not([class*=" "]) { background: var(--info-bg); border: 1px solid var(--info-border); }
+
+/* ---- security (Milestone 4) */
+.stat b { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat span { color: var(--text-2); font-size: .9rem; }
+.stat.is-high { border-color: var(--high-border); background: var(--high-bg); }
+.stat.is-medium { border-color: var(--medium-border); background: var(--medium-bg); }
+.qr { display: block; width: 200px; height: 200px; margin: .5rem 0; background: #fff; border: 1px solid var(--border); border-radius: 8px; image-rendering: pixelated; }
+code.secret { font-size: 1rem; letter-spacing: .08em; word-break: break-all; user-select: all; }
+ol.codes { columns: 2; font-size: 1.05rem; line-height: 1.9; }
+ol.codes code { user-select: all; }
+.sso-options { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+td.actions { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }

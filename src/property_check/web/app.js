@@ -45,8 +45,16 @@ const AUDIT_ACTIONS = {
   access_review_viewed: "Viewed access review", access_review_signed_off: "Signed off access review",
   organisation_created: "Created organisation", organisation_suspended: "Suspended organisation",
   organisation_activated: "Reactivated organisation", user_organisation_changed: "Changed user's organisation",
+  mfa_failed: "Wrong two-factor code", mfa_recovery_used: "Used a recovery code", account_locked: "Account locked",
+  login_sso: "Signed in with SSO", sso_failed: "SSO sign-in failed", credential_stuffing: "Many accounts tried from one IP",
+  session_suspicious: "Suspicious session", rate_limited: "Rate limit hit", access_denied_burst: "Burst of refused requests",
+  admin_route_denied: "Non-admin tried an admin page", unusual_search: "Unusual search volume",
+  unusual_reports: "Unusual report volume", mfa_enrolled: "Two-factor turned on", mfa_disabled: "Two-factor turned off",
+  mfa_reset: "Two-factor reset", recovery_codes_regenerated: "New recovery codes", session_revoked: "Session ended",
+  sessions_revoked_all: "Sessions ended", user_role_changed: "Role changed", user_active_changed: "Account (de)activated",
+  user_unlocked: "Account unlocked", security_viewed: "Viewed security dashboard", mfa_keys_rotated: "Two-factor keys rotated",
 };
-const VIEWS = ["notice", "search", "review", "audit", "sources", "privacy", "padmin"];
+const VIEWS = ["notice", "mfa", "search", "review", "audit", "sources", "privacy", "padmin", "security", "sadmin"];
 const STATUS_LABELS = {
   ok: "OK", never_synced: "Never synced", running: "Syncing", failed: "Failed", auth_failed: "Credentials refused",
   schema_changed: "Fields changed: import blocked", disabled: "Disabled", not_configured: "Not configured",
@@ -112,6 +120,10 @@ function errorMessage(body, status) {
 async function handle(res) {
   const body = await res.json().catch(() => ({}));
   if (res.status === 401 && state.me) { state.me = null; showLogin("Your session has ended. Sign in again."); }
+  if (res.status === 403 && res.headers.get("X-Denial-Code") === "mfa_enrolment_required" && state.me) {
+    state.me.session = { ...(state.me.session || {}), restricted: "mfa_enrolment" };
+    location.hash = "#security";
+  }
   if (res.status === 401) throw new AuthError(errorMessage(body, res.status));
   if (!res.ok) throw new Error(errorMessage(body, res.status));
   return body;
@@ -174,6 +186,8 @@ function showLogin(message) {
   $("#view-login").hidden = false;
   $("#tabs").hidden = true;
   $("#userbox").hidden = true;
+  // Notices belong to the session that just ended; never show them to the next person who signs in.
+  for (const el of document.querySelectorAll(".status-msg")) { el.textContent = ""; el.hidden = true; }
   if (message !== undefined) {  // a redraw with no message keeps the one already shown
     const err = $("#login-error");
     err.textContent = message;
@@ -194,6 +208,11 @@ function showUser() {
   document.querySelector('.tabs a[data-tab="audit"]').hidden = !me.can.audit;
   document.querySelector('.tabs a[data-tab="sources"]').hidden = !me.can.sources;
   document.querySelector('.tabs a[data-tab="padmin"]').hidden = !me.can.privacy_admin;
+  document.querySelector('.tabs a[data-tab="sadmin"]').hidden = !me.can.security_admin;
+  const restricted = !!(me.session && me.session.restricted);
+  document.querySelectorAll(".tabs a").forEach((a) => {
+    if (restricted && a.dataset.tab !== "security") a.hidden = true;
+  });
 }
 
 async function showNotice() {
@@ -223,13 +242,16 @@ async function showNotice() {
 
 function route() {
   if (!state.me) return showLogin();
-  if (state.me.notice && state.me.notice.required) return showNotice();
+  const restricted = !!(state.me.session && state.me.session.restricted);
+  if (!restricted && state.me.notice && state.me.notice.required) return showNotice();
   const hash = location.hash.replace(/^#/, "") || "search";
   const [view, arg] = hash.split("/");
   let name = [...VIEWS, "property"].includes(view) ? view : "search";
   if ((name === "review" && !state.me.can.review) || (name === "audit" && !state.me.can.audit)
       || (name === "sources" && !state.me.can.sources) || (name === "padmin" && !state.me.can.privacy_admin)
-      || name === "notice") name = "search";
+      || (name === "sadmin" && !state.me.can.security_admin)
+      || name === "notice" || name === "mfa") name = "search";
+  if (restricted) name = "security";   // two-factor must be set up first
   const tab = name === "property" ? "search" : name;
   for (const v of VIEWS) $(`#view-${v}`).hidden = v !== tab;
   if (name !== "sources") clearTimeout(state.sourcesTimer);
@@ -242,6 +264,8 @@ function route() {
   if (name === "sources") loadSources();
   if (name === "privacy") loadPrivacy(arg);
   if (name === "padmin") loadPrivacyAdmin(arg);
+  if (name === "security") loadSecurity();
+  if (name === "sadmin") loadSecurityAdmin(arg);
   if (name === "property" && arg) openReport(arg);
   if (name === "search" && !arg && state.lastSearch) renderResults(state.lastSearch);
 }
@@ -813,6 +837,7 @@ function updateHint() {
 
 async function afterSignIn() {
   showUser();
+  if (state.me.session && state.me.session.restricted) { $("#tabs").hidden = false; return route(); }
   state.meta = await api("/api/meta");
   const { purposes, examples, stats } = state.meta;
   const purpose = $("#purpose");
@@ -852,6 +877,7 @@ async function init() {
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(errorMessage(body, res.status));
       $("#password").value = "";
+      if (body.mfa_required) { showMfa(); return; }
       state.me = body;
       await afterSignIn();
     } catch (ex) {
@@ -861,6 +887,9 @@ async function init() {
       btn.disabled = false;
     }
   });
+
+  $("#mfa-form").addEventListener("submit", submitMfa);
+  loadSsoOptions();
 
   $("#logout").addEventListener("click", async () => {
     try { await post("/api/auth/logout"); } catch { /* the session may already be gone */ }

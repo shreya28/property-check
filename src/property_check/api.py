@@ -2,57 +2,74 @@
 import csv
 import logging
 import re
+import secrets
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from pydantic import Field
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from . import audit, auth, governance, pipeline, privacy_api, sync
+from . import audit, auth, governance, mfa, pipeline, privacy_api, ratelimit, security, security_api, sync
 from .auth import Principal, current_principal, require_csrf, require_roles
+from .schemas import StrictModel
 from .config import get_settings
 from .db import get_db
 from .connectors import registry
-from .models import AuditEntry, Organisation, Property, RecordLink, ReviewDecision, SourceRecord, User
+from .models import (AuditEntry, LoginChallenge, Organisation, Property, RecordLink, ReviewDecision,
+                     SourceRecord, User)
 from .search import classify, search
 
 log = logging.getLogger("property_check")
 WEB = Path(__file__).parent / "web"
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/styles.css": ("styles.css", "text/css; charset=utf-8"),
-          "/privacy.js": ("privacy.js", "text/javascript; charset=utf-8")}
+          "/privacy.js": ("privacy.js", "text/javascript; charset=utf-8"),
+          "/security.js": ("security.js", "text/javascript; charset=utf-8")}
 ROLES = {"citizen": "Citizen / buyer", "bank": "Bank / lender", "official": "Government official", "admin": "Administrator"}
 # Search purposes come from the privacy policy in force (governance.py). These label the other
 # purposes that appear in the audit log.
 OTHER_AUDIT_PURPOSES = {"review": "Resolving the review queue", "auth": "Signing in or out",
                         "sources": "Managing data sources", "administration": "Platform administration",
                         "privacy": "Privacy request or notice", "privacy_admin": "Privacy administration",
-                        "audit": "Reviewing the audit log"}
+                        "audit": "Reviewing the audit log", "security": "Security event"}
 PUBLIC_ID = re.compile(r"P-\d{6}")
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-                               "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                               "connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
+                               "form-action 'self'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Permitted-Cross-Domain-Policies": "none",
 }
+HSTS = "max-age=31536000; includeSubDomains"
+MFA_COOKIE = "pc_mfa"
 
 
-class LoginIn(BaseModel):
+class LoginIn(StrictModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=1024)
 
 
-class SyncIn(BaseModel):
+class CodeIn(StrictModel):
+    code: str = Field(min_length=6, max_length=24, pattern=r"^[A-Za-z0-9 -]+$")
+
+
+class SyncIn(StrictModel):
     force: bool = False   # ignore the stored cursor and re-read everything
 
 
-class DecisionIn(BaseModel):
+class DecisionIn(StrictModel):
     source: Literal["CERSAI", "MCA21"]
     ref: str = Field(pattern=r"^\d{5,15}$")
     decision: Literal["confirm", "reject", "reopen"]
@@ -73,10 +90,14 @@ def _me(p: Principal, db: Session) -> dict:
     return {"user": {"name": u.display_name, "email": u.email, "role": u.role, "role_label": ROLES[u.role],
                      "organisation": {"name": org.name, "kind": org.kind, "active": org.is_active} if org else None},
             "csrf": p.session.csrf_token,
+            "session": {"id": str(p.session.family_id), "restricted": auth._restriction(u, p.session),
+                        "mfa_verified": p.session.mfa_verified_at is not None},
+            "mfa": mfa.status(db, u),
             "notice": {"version": policy.notice_version,
                        "required": governance.needs_notice(db, policy, u)},
             "can": {"review": official or u.role == "admin", "decide": official,
-                    "audit": u.role == "admin", "sources": u.role == "admin", "privacy_admin": u.role == "admin"}}
+                    "audit": u.role == "admin", "sources": u.role == "admin", "privacy_admin": u.role == "admin",
+                    "security_admin": u.role == "admin"}}
 
 
 def _deny(db: Session, request: Request, user: User, action: str, purpose: str, query: str,
@@ -90,14 +111,49 @@ def _deny(db: Session, request: Request, user: User, action: str, purpose: str, 
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Property Check", docs_url=None, redoc_url=None, openapi_url=None)
+    settings = get_settings()
+    # Request bodies over the limit get 413, with or without Content-Length (FastAPI/Starlette's limiter).
+    # Document uploads have their own, larger limit on that route.
+    app = FastAPI(title="Property Check", docs_url=None, redoc_url=None, openapi_url=None,
+                  max_body_size=settings.max_body_bytes)
 
     @app.middleware("http")
-    async def headers(request: Request, call_next):
-        response = await call_next(request)
+    async def guard(request: Request, call_next):
+        path = request.url.path
+        if len(request.url.query.encode()) > settings.max_query_bytes:
+            response = JSONResponse({"detail": "The request address is too long."}, status_code=414)
+        elif path.startswith("/api/") and settings.rate_limit_enabled and settings.rl_api_per_ip_minute > 0:
+            ip = audit.client_ip(request)
+            try:
+                await run_in_threadpool(ratelimit.enforce, request,
+                                        [(f"api:ip:{ip}", settings.rl_api_per_ip_minute, 60)])
+                response = await call_next(request)
+            except HTTPException as e:
+                response = JSONResponse({"detail": e.detail}, status_code=e.status_code, headers=e.headers)
+        else:
+            response = await call_next(request)
+        if path.startswith("/api/") and response.status_code in (401, 403) and path != "/api/me":
+            await run_in_threadpool(security.after_denied, request, response.status_code)
+        new_token = getattr(request.state, "new_session_token", None)
+        if new_token:
+            _set_session_cookie(response, new_token)
         for k, v in SECURITY_HEADERS.items():
             response.headers.setdefault(k, v)
+        if settings.cookie_secure:
+            response.headers.setdefault("Strict-Transport-Security", HSTS)
         return response
+
+    if settings.cors_list:
+        from fastapi.middleware.cors import CORSMiddleware
+        app.add_middleware(CORSMiddleware, allow_origins=settings.cors_list, allow_credentials=True,
+                           allow_methods=["GET", "POST"], allow_headers=["Content-Type", auth.CSRF_HEADER])
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, exc: RequestValidationError):
+        # Say which fields are wrong, but never echo the submitted values (they can be passwords).
+        errors = [{"loc": [str(x) for x in e.get("loc", [])][-3:], "msg": str(e.get("msg", ""))[:200],
+                   "type": e.get("type", "")} for e in exc.errors()[:20]]
+        return JSONResponse({"detail": errors}, status_code=422)
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):  # never leak a stack trace to the client
@@ -116,27 +172,74 @@ def create_app() -> FastAPI:
     # ---------------------------------------------------------------- auth
     @app.post("/api/auth/login")
     def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)):
+        email = body.email.strip().lower()[:254]
+        ip = audit.client_ip(request)
+        ratelimit.enforce(request, [(f"login:ip:{ip}", settings.rl_login_per_ip_15min, 900),
+                                    (f"login:acct:{email}", settings.rl_login_per_account_15min, 900)])
         try:
-            user = auth.authenticate(db, body.email, body.password)
+            user = auth.authenticate(db, email, body.password)
         except auth.LoginError as e:
-            audit.record(db, action="login_failed", purpose="auth", query=body.email.strip().lower()[:254],
+            audit.record(db, action="login_failed", user=e.user, purpose="auth", query=email,
                          outcome=e.message, request=request)
+            security.after_login_failure(db, request, email, e.user, e.locked_now)
             db.commit()
             raise HTTPException(e.status_code, e.message)
-        token, sess = auth.start_session(db, user)
-        audit.record(db, action="login", user=user, purpose="auth", request=request)
-        db.commit()
-        response.set_cookie(auth.COOKIE, token, httponly=True, secure=get_settings().cookie_secure,
-                            samesite="strict", max_age=get_settings().session_hours * 3600, path="/")
-        return _me(Principal(user, sess), db)
+        return _after_password(db, request, response, user, method="password")
+
+    @app.post("/api/auth/mfa")
+    def login_mfa(body: CodeIn, request: Request, response: Response, db: Session = Depends(get_db)):
+        """Second step of sign-in: the code from the authenticator app, or a recovery code."""
+        token = request.cookies.get(MFA_COOKIE, "")
+        ch = db.get(LoginChallenge, auth.sha(token)) if token else None
+        now = auth._now()
+        if ch is None or ch.kind != "mfa" or ch.expires_at < now:
+            raise HTTPException(401, "Your sign-in expired. Enter your email and password again.")
+        user = db.get(User, ch.user_id)
+        if user is None or not user.is_active:
+            raise HTTPException(401, "Your sign-in expired. Enter your email and password again.")
+        ratelimit.enforce(request, [(f"mfa:user:{user.id}", settings.rl_mfa_per_user_15min, 900)], user=user)
+        if auth.is_locked(user):
+            db.delete(ch)
+            db.commit()
+            raise HTTPException(429, "Too many failed attempts. Try again later.")
+        try:
+            method = mfa.verify(db, user, body.code)
+        except mfa.MFAError as e:
+            ch.attempts += 1
+            locked = auth.register_failure(db, user)
+            security.event(db, "mfa_failed", user=user, request=request,
+                           severity="high" if locked else "warning", outcome=e.code,
+                           details={"attempt": ch.attempts, "locked": locked})
+            if locked:
+                security.event(db, "account_locked", user=user, request=request, severity="high",
+                               query=user.email, outcome="locked after repeated wrong two-factor codes")
+            if ch.attempts >= settings.mfa_max_attempts or locked:
+                db.delete(ch)
+                response_detail = "Too many wrong codes. Sign in again."
+            else:
+                response_detail = e.message
+            db.commit()
+            raise HTTPException(e.status, response_detail,
+                                headers={"X-Denial-Code": e.code})
+        db.delete(ch)
+        if method == "recovery":
+            left = mfa.recovery_codes_left(db, user)
+            security.event(db, "mfa_recovery_used", user=user, request=request, severity="warning",
+                           outcome=f"{left} recovery code(s) left", details={"left": left})
+        out = _complete_login(db, request, response, user, mfa_verified=True, method="password",
+                              details={"mfa": method})
+        response.delete_cookie(MFA_COOKIE, path="/api/auth")
+        return out
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response, p: Principal = Depends(require_csrf),
                db: Session = Depends(get_db)):
         audit.record(db, action="logout", user=p.user, purpose="auth", request=request)
         db.commit()
-        auth.end_session(db, request.cookies.get(auth.COOKIE))
-        response.delete_cookie(auth.COOKIE, path="/")
+        auth.revoke_family(db, p.user.id, p.session.family_id)
+        db.commit()
+        response.delete_cookie(auth.cookie_name(), path="/", secure=settings.cookie_secure, httponly=True,
+                               samesite="strict")
         return {"ok": True}
 
     @app.get("/api/me")
@@ -170,6 +273,10 @@ def create_app() -> FastAPI:
                   ref: str = Query("", max_length=64), p: Principal = Depends(current_principal),
                   db: Session = Depends(get_db)):
         q = q.strip()
+        ip = audit.client_ip(request)
+        ratelimit.enforce(request, [(f"search:user:{p.user.id}", settings.rl_search_per_user_minute, 60),
+                                    (f"searchday:user:{p.user.id}", settings.rl_search_per_user_day, 86400),
+                                    (f"search:ip:{ip}", settings.rl_search_per_ip_minute, 60)], user=p.user)
         policy, row = governance.active(db)
         kind = classify(q) if q else None
         try:
@@ -184,12 +291,15 @@ def create_app() -> FastAPI:
                      details={"input_type": kind, "policy_version": row.version,
                               **({"reference": ref.strip()} if ref.strip() else {})})
         db.commit()
+        security.after_search(request, p.user, "search")
         return {"query": q, "input_type": kind, "results": [h.summary for h in hits]}
 
     @app.get("/api/property/{public_id}")
     def report(public_id: str, request: Request, purpose: str = Query("", max_length=32),
                ref: str = Query("", max_length=64), p: Principal = Depends(current_principal),
                db: Session = Depends(get_db)):
+        ratelimit.enforce(request, [(f"report:user:{p.user.id}", settings.rl_report_per_user_minute, 60)],
+                          user=p.user)
         policy, row = governance.active(db)
         try:
             governance.check_access(db, policy, p.user, purpose, ref)
@@ -204,6 +314,7 @@ def create_app() -> FastAPI:
                      outcome=prop.display, request=request,
                      details={"policy_version": row.version, **({"reference": ref.strip()} if ref.strip() else {})})
         db.commit()
+        security.after_search(request, p.user, "report")
         return {**prop.report, "freshness": sync.freshness(db)}
 
     # ---------------------------------------------------------------- review queue
@@ -360,5 +471,58 @@ def create_app() -> FastAPI:
              "ip": a.client_ip, "details": a.details, "redacted": a.redacted_at is not None}
             for a, name, email, org in rows]}
 
+    # ---------------------------------------------------------------- sign-in helpers
+    def _after_password(db: Session, request: Request, response: Response, user: User, method: str,
+                        details: dict | None = None) -> dict:
+        """Password (or SSO) accepted: ask for the two-factor code, or require set-up, or sign in."""
+        if mfa.enabled(db, user):
+            token = secrets.token_urlsafe(32)
+            db.execute(delete(LoginChallenge).where(LoginChallenge.user_id == user.id,
+                                                    LoginChallenge.kind == "mfa"))
+            db.add(LoginChallenge(token_hash=auth.sha(token), kind="mfa", user_id=user.id,
+                                  expires_at=auth._now() + timedelta(minutes=settings.mfa_challenge_minutes),
+                                  data={"method": method}))
+            db.commit()
+            response.set_cookie(MFA_COOKIE, token, httponly=True, secure=settings.cookie_secure, samesite="strict",
+                                max_age=settings.mfa_challenge_minutes * 60, path="/api/auth")
+            return {"mfa_required": True}
+        restricted = "mfa_enrolment" if mfa.required(user) else None
+        return _complete_login(db, request, response, user, mfa_verified=False, method=method,
+                               restricted=restricted, details=details)
+
+    def _complete_login(db: Session, request: Request, response: Response, user: User, *, mfa_verified: bool,
+                        method: str, restricted: str | None = None, details: dict | None = None) -> dict:
+        token, sess = auth.start_session(db, user, request, mfa_verified=mfa_verified, restricted=restricted,
+                                         method=method)
+        new_ip = _new_ip(db, user, sess.ip)
+        if new_ip:
+            sess.suspicious = ["new_ip"]
+        audit.record(db, action="login_sso" if method.startswith("sso:") else "login", user=user, purpose="auth",
+                     request=request, details={"method": method, "mfa": (details or {}).get("mfa", "none"),
+                                               **({"new_ip": True} if new_ip else {}),
+                                               **({"restricted": restricted} if restricted else {})})
+        db.commit()
+        _set_session_cookie(response, token)
+        return _me(Principal(user, sess), db)
+
+    def _new_ip(db: Session, user: User, ip: str) -> bool:
+        """True if the user has signed in before, but never from this IP (last 50 sign-ins)."""
+        if not ip:
+            return False
+        recent = db.scalars(select(AuditEntry.client_ip).where(
+            AuditEntry.user_id == user.id, AuditEntry.action.in_(("login", "login_sso")))
+            .order_by(AuditEntry.id.desc()).limit(50)).all()
+        return bool(recent) and ip not in recent
+
+    app.state.after_password = _after_password
+    app.state.complete_login = _complete_login
     privacy_api.register(app)
+    security_api.register(app)
     return app
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    s = get_settings()
+    response.set_cookie(auth.cookie_name(), token, httponly=True, secure=s.cookie_secure, samesite="strict",
+                        max_age=max(s.session_hours, s.session_hours_privileged) * 3600, path="/")
+

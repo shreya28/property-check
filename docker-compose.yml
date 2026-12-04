@@ -25,6 +25,12 @@ services:
       # Key for encrypted retention archives: from a secrets manager, never committed.
       # Generate with `property-check privacy archive-key`. Without it, archive_* rules refuse to run.
       PC_ARCHIVE_KEY: ${PC_ARCHIVE_KEY:-}
+      # Keys that encrypt two-factor secrets (newest first, comma-separated): from a secrets manager.
+      # Generate with `property-check security new-mfa-key`. Officials and admins can't sign in without it.
+      # Any secret can also come from a file instead: PC_MFA_ENCRYPTION_KEYS_FILE=/run/secrets/... (see docs/SECURITY.md).
+      PC_MFA_ENCRYPTION_KEYS: ${PC_MFA_ENCRYPTION_KEYS:-}
+      # development: unsafe settings only warn. production: the app refuses to start with HIGH audit findings.
+      PC_ENVIRONMENT: ${PC_ENVIRONMENT:-development}
     volumes:
       - archives:/app/archives
     ports:
@@ -40,6 +46,7 @@ services:
         condition: service_healthy
     environment:
       PC_DATABASE_URL: postgresql+psycopg://property_check:${POSTGRES_PASSWORD}@db/property_check
+      PC_ENVIRONMENT: ${PC_ENVIRONMENT:-development}
       # Source connector settings (see docs/CONNECTORS.md), e.g.:
       # PC_DORIS_SYNC_INTERVAL_MINUTES: "60"
       # PC_DORIS_CONNECTOR: api

@@ -1,0 +1,2 @@
+# SSO off for the test suite (SSO tests write their own config).
+enabled = false
