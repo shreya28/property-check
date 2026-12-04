@@ -101,13 +101,13 @@ jobs:
         env:
           POSTGRES_USER: ci
           POSTGRES_PASSWORD: ci-only-password
-          POSTGRES_DB: property_check_ci
+          POSTGRES_DB: property_check_ci_test   # the testing profile requires "test" in the name
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       PC_ENVIRONMENT: testing
-      PC_DATABASE_URL: postgresql+psycopg://ci:ci-only-password@localhost:5432/property_check_ci
+      PC_DATABASE_URL: postgresql+psycopg://ci:ci-only-password@localhost:5432/property_check_ci_test
       PC_SECRETS_NO_DOTENV: "1"
     steps:
       - uses: actions/checkout@v4
@@ -183,7 +183,7 @@ jobs:
           docker run --rm -e PC_ENVIRONMENT=staging -e PC_DATABASE_URL=postgresql+psycopg://x@db/x property-check:ci \
             python -c "from property_check.config import get_settings as g; s=g(); assert s.strict and s.require_https and s.cookie_secure and s.log_format == 'json', s"
       - name: Trivy (HIGH/CRITICAL vulnerabilities with a fix available)
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: property-check:ci
           severity: HIGH,CRITICAL
