@@ -15,11 +15,19 @@ Command line.
   property-check matching diff [--config FILE]   which stored decisions a config would change (read-only)
   property-check matching activate --note WHY [--config FILE]   switch config; every change is logged
   property-check matching history [--source S --ref R] [--limit N]   decision changes, newest first
-  property-check create-user --email E --name N --role R   (asks for the password)
+  property-check privacy show                    the privacy policy in force (purposes, limits, retention)
+  property-check privacy diff [--config FILE]    what config/privacy.toml would change
+  property-check privacy activate --note WHY     make the file the policy in force (new version, audited)
+  property-check privacy retention [--execute --note WHY]   preview, or apply, the retention rules
+  property-check privacy archive-key             generate a key for encrypted retention archives
+  property-check privacy read-archive FILE       decrypt an archive (needs PC_ARCHIVE_KEY)
+  property-check org list | create --name N --kind K | assign --email E --org NAME|none
+  property-check create-user --email E --name N --role R [--org NAME]   (asks for the password)
   property-check serve [--host H] [--port P]     run the web app
 """
 import argparse
 import getpass
+import json
 import sys
 from pathlib import Path
 
@@ -102,10 +110,34 @@ def main(argv: list[str] | None = None) -> None:
     p_mh.add_argument("--source")
     p_mh.add_argument("--ref")
     p_mh.add_argument("--limit", type=int, default=30)
+    p_pv = sub.add_parser("privacy", help="privacy policy, retention and archives")
+    pvsub = p_pv.add_subparsers(dest="pcmd", required=True)
+    pvsub.add_parser("show")
+    p_pd = pvsub.add_parser("diff")
+    p_pd.add_argument("--config", help="policy file (default config/privacy.toml)")
+    p_pa = pvsub.add_parser("activate")
+    p_pa.add_argument("--config")
+    p_pa.add_argument("--note", required=True, help="why the policy is changing")
+    p_pr = pvsub.add_parser("retention", help="preview retention; --execute applies it")
+    p_pr.add_argument("--execute", action="store_true")
+    p_pr.add_argument("--note", default="")
+    pvsub.add_parser("archive-key", help="print a new archive encryption key (store it in a secrets manager)")
+    p_ra = pvsub.add_parser("read-archive", help="decrypt an archive file and print its records")
+    p_ra.add_argument("path")
+    p_org = sub.add_parser("org", help="organisations")
+    osub = p_org.add_subparsers(dest="ocmd", required=True)
+    osub.add_parser("list")
+    p_oc = osub.add_parser("create")
+    p_oc.add_argument("--name", required=True)
+    p_oc.add_argument("--kind", required=True, choices=["bank", "government", "law_firm", "platform", "other"])
+    p_oa = osub.add_parser("assign")
+    p_oa.add_argument("--email", required=True)
+    p_oa.add_argument("--org", required=True, help="organisation name, or 'none'")
     p_user = sub.add_parser("create-user")
     p_user.add_argument("--email", required=True)
     p_user.add_argument("--name", required=True)
     p_user.add_argument("--role", required=True, choices=["citizen", "bank", "official", "admin"])
+    p_user.add_argument("--org", help="organisation name (required for bank and official users)")
     p_srv = sub.add_parser("serve")
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8000)
@@ -288,10 +320,25 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"{h.at:%Y-%m-%d %H:%M} {h.source:<7} {h.source_ref:<24} {h.cause:<23} "
                           f"{h.old_status or '-'}/{h.old_property or '-'} -> {h.new_status or '-'}/"
                           f"{h.new_property or '-'}  (algorithm {h.algorithm_version}, config {h.config_id})")
+    elif args.cmd == "privacy":
+        _privacy_cmd(args)
+    elif args.cmd == "org":
+        _org_cmd(args)
     elif args.cmd == "create-user":
         from .auth import check_password_policy, hash_password
-        from .models import User
+        from .models import Organisation, User
         email = args.email.strip().lower()
+        org_id = None
+        if args.role in ("bank", "official") and not args.org:
+            sys.exit("Bank and official users need --org (create one with `property-check org create`).")
+        if args.org:
+            with db.session() as s:
+                org = s.scalar(select(Organisation).where(Organisation.name == args.org))
+                if org is None:
+                    sys.exit(f"No organisation named {args.org!r}.")
+                if args.role == "official" and org.kind != "government":
+                    sys.exit("Officials must belong to a government organisation.")
+                org_id = org.id
         password = getpass.getpass("Password: ")
         if password != getpass.getpass("Repeat password: "):
             sys.exit("Passwords don't match.")
@@ -303,7 +350,7 @@ def main(argv: list[str] | None = None) -> None:
             if s.scalar(select(User).where(User.email == email)):
                 sys.exit("A user with that email already exists.")
             s.add(User(email=email, display_name=args.name.strip(), role=args.role,
-                       password_hash=hash_password(password)))
+                       password_hash=hash_password(password), organisation_id=org_id))
             s.commit()
         print(f"Created {args.role} {email}.")
     elif args.cmd == "serve":
@@ -319,6 +366,116 @@ def main(argv: list[str] | None = None) -> None:
         import logging
         logging.getLogger("uvicorn.access").addFilter(StripQueryFilter())  # after uvicorn sets up logging
         uvicorn.Server(config).run()
+
+
+def _privacy_cmd(args) -> None:
+    from . import db, governance, retention
+    if args.pcmd == "archive-key":
+        from cryptography.fernet import Fernet
+        print(Fernet.generate_key().decode())
+        print("Set PC_ARCHIVE_KEY to this value in your secrets manager. Without it, archives can't be read.",
+              file=sys.stderr)
+        return
+    if args.pcmd == "read-archive":
+        try:
+            for rec in retention.read_archive(args.path):
+                print(json.dumps(rec, ensure_ascii=False))
+        except (retention.RetentionError, OSError) as e:
+            sys.exit(str(e))
+        except Exception:  # noqa: BLE001  wrong key or tampered file
+            sys.exit("Could not decrypt: wrong PC_ARCHIVE_KEY, or the file was changed.")
+        return
+    with db.session() as s:
+        if args.pcmd == "show":
+            policy, row = governance.active(s)
+            s.commit()
+            print(f"Policy version {row.version} ({row.policy_hash}), activated {row.activated_at:%Y-%m-%d %H:%M} "
+                  f"by {row.activated_by}: {row.note}")
+            print(f"Notice {policy.notice_version} (acknowledgement "
+                  f"{'required' if policy.notice_require_acknowledgement else 'not required'})")
+            for p in policy.purposes.values():
+                print(f"  purpose {p.key:<13} {'on ' if p.enabled else 'off'} roles={','.join(p.roles)}"
+                      f"{' orgs=' + ','.join(p.org_kinds) if p.org_kinds else ''} name_search={p.name_search}"
+                      f"{' reference=required' if p.requires_reference else ''}")
+            print(f"  name search: roles={','.join(policy.name_search_roles)} "
+                  f"limit={policy.name_search_daily_limit}/24h")
+            for k, r in policy.retention.items():
+                print(f"  retention {k:<19} {r.action:<15} {r.days} days")
+            return
+        if args.pcmd in ("diff", "activate"):
+            try:
+                proposed = governance.load_file(args.config)
+            except governance.PolicyError as e:
+                sys.exit(str(e))
+            current, row = governance.active(s)
+            changes = governance.diff(current, proposed)
+            if args.pcmd == "diff":
+                s.rollback()
+                print(f"Active: version {row.version} ({row.policy_hash})   Proposed: {proposed.policy_hash}")
+                print("\n".join(f"  {c}" for c in changes) if row.policy_hash != proposed.policy_hash
+                      else "  No differences.")
+                return
+            try:
+                out = governance.activate(s, proposed, args.note)
+            except governance.PolicyError as e:
+                sys.exit(str(e))
+            s.commit()
+            print(out.get("message") or f"Activated policy version {out['version']}: " + "; ".join(out["changes"]))
+            return
+        if args.pcmd == "retention":
+            policy, row = governance.active(s)
+            try:
+                run = retention.run(s, policy, row.version, execute=args.execute, note=args.note,
+                                    actor=f"cli:{getpass.getuser()}")
+            except retention.RetentionError as e:
+                s.rollback()
+                sys.exit(str(e))
+            s.commit()
+            print(f"Retention {'run' if args.execute else 'preview'} {run.id} under policy version {row.version}:")
+            for k, r in run.results.items():
+                extra = (f"done={r['done']}" if "done" in r else f"eligible={r['eligible']}")
+                print(f"  {k:<19} {r['action']:<15} {r['days']:>5} days  {extra} held_back={r['held_back']} "
+                      f"review_due={r['review_due']}" + (f"  archive={r['archive']['file']}" if r.get("archive") else ""))
+            if not args.execute:
+                print("Nothing was changed. Re-run with --execute --note \"why\" to apply.")
+
+
+def _org_cmd(args) -> None:
+    from . import audit, db
+    from .models import Organisation, User
+    with db.session() as s:
+        if args.ocmd == "list":
+            for o in s.scalars(select(Organisation).order_by(Organisation.name)):
+                n = len(s.scalars(select(User.id).where(User.organisation_id == o.id)).all())
+                print(f"{o.id:>4} {o.name:<45} {o.kind:<11} {'active' if o.is_active else 'SUSPENDED'}  users={n}")
+            return
+        if args.ocmd == "create":
+            if s.scalar(select(Organisation).where(Organisation.name == args.name)):
+                sys.exit("An organisation with that name exists.")
+            o = Organisation(name=args.name, kind=args.kind)
+            s.add(o)
+            s.flush()
+            audit.record(s, action="organisation_created", purpose="privacy_admin", query=f"organisation {o.id}",
+                         outcome=f"{o.name} ({o.kind}) by cli:{getpass.getuser()}")
+            s.commit()
+            print(f"Created organisation {o.id}: {o.name} ({o.kind}).")
+            return
+        if args.ocmd == "assign":
+            u = s.scalar(select(User).where(User.email == args.email.strip().lower()))
+            if u is None:
+                sys.exit("No such user.")
+            org = None
+            if args.org.lower() != "none":
+                org = s.scalar(select(Organisation).where(Organisation.name == args.org))
+                if org is None:
+                    sys.exit(f"No organisation named {args.org!r}.")
+                if u.role == "official" and org.kind != "government":
+                    sys.exit("Officials must belong to a government organisation.")
+            u.organisation_id = org.id if org else None
+            audit.record(s, action="user_organisation_changed", purpose="privacy_admin", query=u.email,
+                         outcome=f"-> {org.name if org else '(none)'} by cli:{getpass.getuser()}")
+            s.commit()
+            print(f"{u.email} -> {org.name if org else '(no organisation)'}")
 
 
 if __name__ == "__main__":

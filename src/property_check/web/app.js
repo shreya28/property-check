@@ -31,8 +31,22 @@ const AUDIT_ACTIONS = {
   search: "Search", view_report: "Viewed report", review_confirm: "Confirmed link",
   review_reject: "Rejected link", review_reopen: "Undid decision",
   matching_activate: "Changed matching settings",
+  search_denied: "Search refused", report_denied: "Report refused", audit_viewed: "Viewed audit log",
+  notice_acknowledged: "Acknowledged privacy notice", privacy_policy_activated: "Changed privacy policy",
+  privacy_request_created: "Opened privacy request", privacy_request_status: "Privacy request status",
+  privacy_request_note: "Privacy request note", privacy_request_reply: "Requester replied",
+  privacy_request_withdrawn: "Withdrew privacy request", privacy_request_viewed: "Viewed privacy request",
+  privacy_document_added: "Uploaded document", privacy_document_downloaded: "Downloaded document",
+  privacy_account_erased: "Erased account", privacy_erasure_blocked: "Erasure blocked (legal hold)",
+  privacy_account_corrected: "Corrected account", privacy_my_data_viewed: "Viewed own data",
+  privacy_incident_created: "Recorded incident", privacy_incident_updated: "Updated incident",
+  retention_previewed: "Previewed retention", retention_executed: "Ran retention",
+  legal_hold_placed: "Placed legal hold", legal_hold_released: "Released legal hold",
+  access_review_viewed: "Viewed access review", access_review_signed_off: "Signed off access review",
+  organisation_created: "Created organisation", organisation_suspended: "Suspended organisation",
+  organisation_activated: "Reactivated organisation", user_organisation_changed: "Changed user's organisation",
 };
-const VIEWS = ["search", "review", "audit", "sources"];
+const VIEWS = ["notice", "search", "review", "audit", "sources", "privacy", "padmin"];
 const STATUS_LABELS = {
   ok: "OK", never_synced: "Never synced", running: "Syncing", failed: "Failed", auth_failed: "Credentials refused",
   schema_changed: "Fields changed: import blocked", disabled: "Disabled", not_configured: "Not configured",
@@ -118,7 +132,18 @@ async function post(path, body) {
 }
 
 function context() {
-  return { purpose: $("#purpose").value };
+  const ref = $("#ref").value.trim();
+  return ref ? { purpose: $("#purpose").value, ref } : { purpose: $("#purpose").value };
+}
+function purposeInfo() {
+  return (state.meta?.purpose_details || []).find((p) => p.key === $("#purpose").value) || null;
+}
+function updatePurpose() {
+  const p = purposeInfo();
+  $("#purpose-desc").textContent = p ? p.description : "";
+  $("#ref-field").hidden = !(p && (p.requires_reference || p.reference_label));
+  $("#ref-label").textContent = p ? `${p.reference_label || "Reference"}${p.requires_reference ? " (required)" : " (optional)"}` : "";
+  $("#ref").required = !!(p && p.requires_reference);
 }
 function showFormError(msg) {
   const el = $("#form-error");
@@ -128,6 +153,8 @@ function showFormError(msg) {
 function contextError() {
   const { purpose } = context();
   if (!purpose) return "Choose a purpose. Every search is logged with who searched and why.";
+  const p = purposeInfo();
+  if (p && p.requires_reference && !$("#ref").value.trim()) return `Enter the ${p.reference_label.toLowerCase()}.`;
   return null;
 }
 
@@ -162,18 +189,47 @@ function showUser() {
   $("#userbox").hidden = false;
   $("#user-name").textContent = me.user.name;
   $("#user-role").textContent = me.user.role_label;
+  $("#user-org").textContent = me.user.organisation ? me.user.organisation.name : "";
   document.querySelector('.tabs a[data-tab="review"]').hidden = !me.can.review;
   document.querySelector('.tabs a[data-tab="audit"]').hidden = !me.can.audit;
   document.querySelector('.tabs a[data-tab="sources"]').hidden = !me.can.sources;
+  document.querySelector('.tabs a[data-tab="padmin"]').hidden = !me.can.privacy_admin;
+}
+
+async function showNotice() {
+  for (const v of VIEWS) $(`#view-${v}`).hidden = v !== "notice";
+  $("#tabs").hidden = true;
+  try {
+    const n = await api("/api/privacy/notice");
+    $("#notice-version").textContent = `Version ${n.version}.`;
+    $("#notice-text").replaceChildren(...n.text.split(/\n\s*\n/).map((para) => h("p", {}, para.trim())),
+      n.grievance_contact ? h("p", { class: "muted" }, n.grievance_contact) : null);
+    $("#notice-ack").onclick = async () => {
+      try {
+        await post("/api/privacy/notice/acknowledge", { version: n.version });
+        state.me.notice.required = false;
+        $("#tabs").hidden = false;
+        route();
+      } catch (e) {
+        $("#notice-error").textContent = e.message;
+        $("#notice-error").hidden = false;
+      }
+    };
+    $("#notice-ack").focus();
+  } catch (e) {
+    $("#notice-text").replaceChildren(h("div", { class: "error-box", role: "alert" }, e.message));
+  }
 }
 
 function route() {
   if (!state.me) return showLogin();
+  if (state.me.notice && state.me.notice.required) return showNotice();
   const hash = location.hash.replace(/^#/, "") || "search";
   const [view, arg] = hash.split("/");
   let name = [...VIEWS, "property"].includes(view) ? view : "search";
   if ((name === "review" && !state.me.can.review) || (name === "audit" && !state.me.can.audit)
-      || (name === "sources" && !state.me.can.sources)) name = "search";
+      || (name === "sources" && !state.me.can.sources) || (name === "padmin" && !state.me.can.privacy_admin)
+      || name === "notice") name = "search";
   const tab = name === "property" ? "search" : name;
   for (const v of VIEWS) $(`#view-${v}`).hidden = v !== tab;
   if (name !== "sources") clearTimeout(state.sourcesTimer);
@@ -184,6 +240,8 @@ function route() {
   if (name === "review") loadReview();
   if (name === "audit") loadAudit();
   if (name === "sources") loadSources();
+  if (name === "privacy") loadPrivacy(arg);
+  if (name === "padmin") loadPrivacyAdmin(arg);
   if (name === "property" && arg) openReport(arg);
   if (name === "search" && !arg && state.lastSearch) renderResults(state.lastSearch);
 }
@@ -548,18 +606,26 @@ function updateReviewCount(n) {
 async function loadAudit() {
   const box = $("#audit-list");
   box.replaceChildren(h("div", { class: "loading" }, "Loading…"));
+  const filters = {};
+  for (const [k, id] of [["action", "#af-action"], ["user", "#af-user"], ["purpose", "#af-purpose"]]) {
+    const v = $(id).value.trim();
+    if (v) filters[k] = v;
+  }
   try {
-    const { entries, roles, purposes } = await api("/api/audit");
+    const { entries, roles, purposes } = await api("/api/audit", filters);
     if (!entries.length) { box.replaceChildren(h("div", { class: "empty" }, "Nothing logged yet.")); return; }
     box.replaceChildren(h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["Time", "User", "Role", "Purpose", "Action", "Query / property", "Outcome"].map((c) => h("th", { scope: "col" }, c)))),
-      h("tbody", {}, entries.map((e) => h("tr", {},
+      h("thead", {}, h("tr", {}, ["Time", "User", "Organisation", "Role", "Purpose", "Action", "Query / property", "Outcome"].map((c) => h("th", { scope: "col" }, c)))),
+      h("tbody", {}, entries.map((e) => h("tr", { class: e.redacted ? "is-redacted" : null },
         h("td", { class: "num" }, new Date(e.time).toLocaleString("en-IN")),
         h("td", {}, e.user || "–"),
+        h("td", {}, e.organisation || "–"),
         h("td", {}, roles[e.role] || e.role || "–"),
-        h("td", {}, purposes[e.purpose] || e.purpose),
-        h("td", {}, AUDIT_ACTIONS[e.action] || e.action),
-        h("td", {}, e.query),
+        h("td", {}, purposes[e.purpose] || e.purpose,
+          e.details && e.details.reference ? h("div", { class: "muted" }, `Ref: ${e.details.reference}`) : null),
+        h("td", {}, AUDIT_ACTIONS[e.action] || e.action,
+          e.details && e.details.code ? h("div", { class: "muted" }, e.details.code.replaceAll("_", " ")) : null),
+        h("td", {}, e.query, e.redacted ? h("div", { class: "muted" }, "Personal content removed by retention or erasure") : null),
         h("td", {}, e.outcome)))))));
   } catch (e) {
     box.replaceChildren(h("div", { class: "error-box", role: "alert" }, e.message));
@@ -752,7 +818,13 @@ async function afterSignIn() {
   const purpose = $("#purpose");
   purpose.replaceChildren(h("option", { value: "" }, "Choose a purpose"),
     ...Object.entries(purposes).map(([k, v]) => h("option", { value: k }, v)));
-  purpose.value = store.get("purpose") || "";
+  const saved = store.get("purpose") || "";
+  purpose.value = purposes[saved] ? saved : "";
+  updatePurpose();
+  document.querySelector('label[for="q"]').textContent = state.meta.name_search_allowed
+    ? "Address, owner, khasra, registration number or CIN" : "Address, khasra, registration number or CIN";
+  $("#q").placeholder = state.meta.name_search_allowed ? "e.g. B-214 Dwarka Sector 12, or an owner's name"
+    : "e.g. B-214 Dwarka Sector 12 or Bawana 45//12";
   $("#examples-wrap").hidden = !examples.length;
   $("#examples").replaceChildren(...examples.map((ex) =>
     h("button", { class: "chip", type: "button", onclick: () => { $("#q").value = ex.query; updateHint(); runSearch(ex.query); } }, ex.query)));
@@ -761,7 +833,8 @@ async function afterSignIn() {
 }
 
 async function init() {
-  $("#purpose").addEventListener("change", (e) => { store.set("purpose", e.target.value); showFormError(null); });
+  $("#purpose").addEventListener("change", (e) => { store.set("purpose", e.target.value); updatePurpose(); showFormError(null); });
+  $("#audit-filter").addEventListener("submit", (e) => { e.preventDefault(); loadAudit(); });
   $("#q").addEventListener("input", () => { updateHint(); showFormError(null); });
   $("#search-form").addEventListener("submit", (e) => { e.preventDefault(); runSearch($("#q").value); });
   window.addEventListener("hashchange", route);

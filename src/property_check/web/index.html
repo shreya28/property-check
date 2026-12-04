@@ -7,6 +7,7 @@
   <meta name="description" content="One search across Delhi land ownership and loan registries.">
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
+  <script src="/privacy.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -21,10 +22,13 @@
         <a href="#review" data-tab="review" hidden>Review queue <span class="count" id="review-count" hidden></span></a>
         <a href="#audit" data-tab="audit" hidden>Audit log</a>
         <a href="#sources" data-tab="sources" hidden>Sources</a>
+        <a href="#privacy" data-tab="privacy">Privacy</a>
+        <a href="#padmin" data-tab="padmin" hidden>Privacy admin</a>
       </nav>
       <div class="userbox" id="userbox" hidden>
         <span class="user-name" id="user-name"></span>
         <span class="badge" id="user-role"></span>
+        <span class="user-org" id="user-org"></span>
         <button class="btn btn-small" type="button" id="logout">Sign out</button>
       </div>
     </div>
@@ -42,7 +46,8 @@
     <section id="view-login" class="view" hidden aria-labelledby="login-title">
       <form id="login-form" class="search-card login-card" novalidate>
         <h1 id="login-title">Sign in</h1>
-        <p class="lede">Use the account your organisation gave you. Every search is logged with your name and purpose.</p>
+        <p class="lede">Use the account your organisation gave you. Every search is logged with your name and purpose.
+          You will see the privacy notice after signing in.</p>
         <div class="field">
           <label for="email" class="label">Email</label>
           <input id="email" class="input-lg" type="email" autocomplete="username" required maxlength="254">
@@ -54,6 +59,17 @@
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button type="submit" class="btn btn-primary" id="login-btn">Sign in</button>
       </form>
+    </section>
+
+    <!-- Privacy notice (shown until the current version is acknowledged) -->
+    <section id="view-notice" class="view" hidden aria-labelledby="notice-title">
+      <div class="search-card notice-card">
+        <h1 id="notice-title">Privacy notice</h1>
+        <p class="lede">Please read this before searching. <span id="notice-version" class="muted"></span></p>
+        <div id="notice-text" class="notice-text"></div>
+        <p id="notice-error" class="form-error" role="alert" hidden></p>
+        <button type="button" class="btn btn-primary" id="notice-ack">I have read this notice</button>
+      </div>
     </section>
 
     <!-- Search -->
@@ -72,9 +88,14 @@
 
         <div class="field purpose-field">
           <label for="purpose" class="label">Purpose <span class="req">(required, logged)</span></label>
-          <select id="purpose" required>
+          <select id="purpose" required aria-describedby="purpose-desc">
             <option value="">Choose a purpose</option>
           </select>
+          <p id="purpose-desc" class="hint"></p>
+        </div>
+        <div class="field" id="ref-field" hidden>
+          <label for="ref" class="label" id="ref-label">Reference</label>
+          <input id="ref" class="input-lg" maxlength="64" autocomplete="off" pattern="[A-Za-z0-9 ./_:#()\-]{3,64}">
         </div>
         <p id="form-error" class="form-error" role="alert" hidden></p>
 
@@ -105,7 +126,38 @@
         <p class="lede">Every sign-in, search, report view and review decision, with who did it and why. The
           database rejects any edit or deletion of these entries. Visible to administrators only.</p>
       </div>
+      <form id="audit-filter" class="filter-row" novalidate>
+        <label>Action <input id="af-action" maxlength="40" placeholder="e.g. search_denied"></label>
+        <label>User email <input id="af-user" maxlength="254" type="email"></label>
+        <label>Purpose <input id="af-purpose" maxlength="32"></label>
+        <button class="btn btn-small" type="submit">Filter</button>
+      </form>
+      <p class="hint">Opening or filtering this log is itself recorded in it.</p>
       <div id="audit-list"></div>
+    </section>
+
+    <!-- Privacy (every user) -->
+    <section id="view-privacy" class="view" hidden aria-labelledby="privacy-title">
+      <div class="view-head">
+        <h1 id="privacy-title">Your privacy</h1>
+        <p class="lede">What Property Check holds about you, how long it is kept, and how to ask for access,
+          correction or erasure, or raise a grievance. Official registry records can't be changed here.</p>
+      </div>
+      <p id="privacy-status" class="status-msg" role="status" aria-live="polite" hidden></p>
+      <div id="privacy-body"></div>
+    </section>
+
+    <!-- Privacy administration -->
+    <section id="view-padmin" class="view" hidden aria-labelledby="padmin-title">
+      <div class="view-head">
+        <h1 id="padmin-title">Privacy administration</h1>
+        <p class="lede">Data inventory, retention, privacy requests, incidents, access review and the privacy
+          policy. Every action here, and every look at someone's data, is recorded in the audit log.
+          This is a technical tool, not legal certification: settings marked for legal review need counsel.</p>
+      </div>
+      <nav class="subtabs" id="padmin-tabs" aria-label="Privacy administration sections"></nav>
+      <p id="padmin-status" class="status-msg" role="status" aria-live="polite" hidden></p>
+      <div id="padmin-body"></div>
     </section>
 
     <!-- Data sources -->

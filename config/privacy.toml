@@ -1,0 +1,168 @@
+# Privacy governance policy: purposes, personal-data search limits, retention, the privacy
+# notice and the record of processing activities.
+#
+# This file is a PROPOSAL. The policy in force lives in the database (governance_policies),
+# one immutable row per version. The first start-up activates this file; after that, an
+# administrator changes the policy from the Privacy dashboard or with
+#   property-check privacy activate --note "why"
+# so editing this file never silently changes what the live system does.
+#
+# Nothing here is legal advice. Every value marked "LEGAL REVIEW" is a placeholder chosen to
+# be conservative, written with reference to the Digital Personal Data Protection Act, 2023
+# and the DPDP Rules, 2025. Counsel must confirm or replace each one before production use.
+
+[policy]
+# Bump the version whenever the notice text changes: every user must acknowledge the new one.
+notice_version = "2026-12-draft-1"
+notice_require_acknowledgement = true
+notice_text = """
+Property Check shows ownership and loan records that four Delhi registries already hold: DORIS, DLRC, CERSAI and MCA21. Those records include names of property owners and borrowers.
+
+What we record about you: your account details, each search you make (what you searched for, the purpose you chose and any reference you gave), each report you open, and your sign-ins. We use this to run the service, to stop misuse and to answer audits.
+
+How long we keep it: see the retention schedule in the Privacy section. Search and sign-in details are redacted after the retention period unless the law requires us to keep them longer.
+
+Your rights: you can ask for a summary of your data, ask us to correct or erase it, or raise a grievance, from the Privacy section. We cannot change official registry records. We will tell you which department can.
+
+Draft notice for legal review. Not yet approved for production.
+"""
+# Days to respond to a privacy request. LEGAL REVIEW: confirm against the DPDP Rules.
+request_response_days = 30
+# Hours within which an incident report must reach the Data Protection Board. LEGAL REVIEW.
+incident_report_hours = 72
+grievance_contact = "Grievance officer: [to be appointed]"
+
+# ---------------------------------------------------------------- search purposes
+# Every search and report view must name one of these. roles: who may use it.
+# org_kinds: if set, the user's organisation must be of one of these kinds.
+# name_search: whether a person's name may be searched for this purpose.
+# requires_reference: the user must give a reference (loan file, case number...).
+
+[purposes.purchase]
+label = "Property due diligence"
+description = "Checking a property's title and loans before buying or renting it."
+roles = ["citizen", "bank"]
+name_search = false
+requires_reference = false
+
+[purposes.loan]
+label = "Bank lending verification"
+description = "A lender checking ownership and existing charges on offered collateral."
+roles = ["bank"]
+org_kinds = ["bank"]
+name_search = true
+requires_reference = false
+reference_label = "Loan application or file number"
+
+[purposes.legal]
+label = "Legal verification"
+description = "Title verification for a court case, legal opinion or dispute."
+roles = ["citizen", "bank", "official"]
+name_search = true
+requires_reference = false
+reference_label = "Case or matter number"
+
+[purposes.verification]
+label = "Government administration"
+description = "An official carrying out a statutory function such as mutation or record reconciliation."
+roles = ["official"]
+org_kinds = ["government"]
+name_search = true
+requires_reference = false
+reference_label = "File or order number"
+
+[purposes.support]
+label = "Platform support (privacy request or incident)"
+description = "An administrator answering an open privacy request or investigating an incident."
+roles = ["admin"]
+name_search = true
+requires_reference = true
+reference_label = "Open privacy request (PR-…) or incident (PI-…) reference"
+reference_kind = "open_case"
+
+# ---------------------------------------------------------------- searching for people
+# Searching by a person's name finds every property linked to them, so it is the most
+# privacy-sensitive search. Citizens search by property details instead.
+[name_search]
+roles = ["bank", "official", "admin"]
+daily_limit = 50            # per user, rolling 24 hours
+require_reference = false   # LEGAL REVIEW: consider requiring a reference for every name search
+
+# ---------------------------------------------------------------- retention
+# action: retain (never touched automatically; shown for review after `days`),
+#         redact (personal content removed after `days`; the audit entry itself stays),
+#         archive_redact (encrypted archive written first, then redacted),
+#         delete / archive_delete (uploaded documents only).
+# days = 0 with retain means no review date. All periods: LEGAL REVIEW.
+[retention.search_history]
+days = 365
+action = "redact"
+
+[retention.report_access]
+days = 365
+action = "redact"
+
+[retention.auth_events]
+days = 180
+action = "redact"
+
+[retention.review_decisions]
+days = 0
+action = "retain"
+
+[retention.uploaded_documents]
+days = 180                  # counted from when the privacy request closed
+action = "delete"
+
+[retention.source_records]
+days = 0
+action = "retain"
+
+[retention.privacy_requests]
+days = 1095
+action = "retain"
+
+[retention.admin_audit]
+days = 0
+action = "retain"
+
+# ---------------------------------------------------------------- record of processing activities
+[[activities]]
+name = "Property search and reports"
+purpose = "Show registry records about a property for an approved purpose"
+data_principals = ["Property owners", "Borrowers", "Platform users"]
+data_categories = ["source_records", "derived_matching", "search_history", "report_access"]
+legal_basis = "LEGAL REVIEW: legitimate use or consent, per user type"
+recipients = ["The signed-in user who searched"]
+processors = ["None: processed on the platform's own servers"]
+cross_border = "None"
+
+[[activities]]
+name = "Record matching and review"
+purpose = "Link records about the same property across registries; officials resolve uncertain links"
+data_principals = ["Property owners", "Borrowers"]
+data_categories = ["source_records", "derived_matching", "review_decisions"]
+legal_basis = "LEGAL REVIEW"
+recipients = ["Government officials (review queue)"]
+processors = ["None"]
+cross_border = "None"
+
+[[activities]]
+name = "Accounts, sign-in and audit"
+purpose = "Authenticate users, prevent misuse and keep an accountability record"
+data_principals = ["Platform users"]
+data_categories = ["account_data", "auth_events", "admin_audit"]
+legal_basis = "LEGAL REVIEW"
+recipients = ["Administrators"]
+processors = ["None"]
+cross_border = "None"
+
+[[activities]]
+name = "Privacy requests and grievances"
+purpose = "Handle access, correction and erasure requests and grievances"
+data_principals = ["Platform users", "Property owners who write to us"]
+data_categories = ["privacy_requests", "uploaded_documents"]
+legal_basis = "LEGAL REVIEW: legal obligation"
+recipients = ["Administrators", "The requester"]
+processors = ["None"]
+cross_border = "None"

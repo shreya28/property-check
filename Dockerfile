@@ -15,6 +15,9 @@ COPY migrations ./migrations
 COPY config ./config
 COPY data ./data
 RUN pip install --no-cache-dir .
+# Encrypted retention archives (property-check privacy retention). Mount a volume here.
+RUN mkdir -p /app/archives && chown app /app/archives && chmod 700 /app/archives
+ENV PC_ARCHIVE_DIR=/app/archives
 
 USER app
 EXPOSE 8000

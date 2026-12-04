@@ -11,23 +11,26 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import audit, auth, pipeline, sync
+from . import audit, auth, governance, pipeline, privacy_api, sync
 from .auth import Principal, current_principal, require_csrf, require_roles
 from .config import get_settings
 from .db import get_db
 from .connectors import registry
-from .models import AuditEntry, Property, RecordLink, ReviewDecision, SourceRecord, User
+from .models import AuditEntry, Organisation, Property, RecordLink, ReviewDecision, SourceRecord, User
 from .search import classify, search
 
 log = logging.getLogger("property_check")
 WEB = Path(__file__).parent / "web"
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-          "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+          "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+          "/privacy.js": ("privacy.js", "text/javascript; charset=utf-8")}
 ROLES = {"citizen": "Citizen / buyer", "bank": "Bank / lender", "official": "Government official", "admin": "Administrator"}
-PURPOSES = {"purchase": "Due diligence before buying", "loan": "Checking collateral for a loan",
-            "legal": "Court or legal proceeding", "verification": "Government verification"}
-AUDIT_PURPOSES = {**PURPOSES, "review": "Resolving the review queue", "auth": "Signing in or out",
-                  "sources": "Managing data sources"}
+# Search purposes come from the privacy policy in force (governance.py). These label the other
+# purposes that appear in the audit log.
+OTHER_AUDIT_PURPOSES = {"review": "Resolving the review queue", "auth": "Signing in or out",
+                        "sources": "Managing data sources", "administration": "Platform administration",
+                        "privacy": "Privacy request or notice", "privacy_admin": "Privacy administration",
+                        "audit": "Reviewing the audit log"}
 PUBLIC_ID = re.compile(r"P-\d{6}")
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -57,18 +60,33 @@ class DecisionIn(BaseModel):
     note: str = Field(default="", max_length=300)
 
 
-def _me(p: Principal) -> dict:
+def _government_official(db: Session, user: User) -> bool:
+    org = governance.organisation(db, user)
+    return user.role == "official" and org is not None and org.is_active and org.kind == "government"
+
+
+def _me(p: Principal, db: Session) -> dict:
     u = p.user
-    return {"user": {"name": u.display_name, "email": u.email, "role": u.role, "role_label": ROLES[u.role]},
+    policy, row = governance.active(db)
+    org = governance.organisation(db, u)
+    official = _government_official(db, u)
+    return {"user": {"name": u.display_name, "email": u.email, "role": u.role, "role_label": ROLES[u.role],
+                     "organisation": {"name": org.name, "kind": org.kind, "active": org.is_active} if org else None},
             "csrf": p.session.csrf_token,
-            "can": {"review": u.role in ("official", "admin"), "decide": u.role == "official",
-                    "audit": u.role == "admin", "sources": u.role == "admin"}}
+            "notice": {"version": policy.notice_version,
+                       "required": governance.needs_notice(db, policy, u)},
+            "can": {"review": official or u.role == "admin", "decide": official,
+                    "audit": u.role == "admin", "sources": u.role == "admin", "privacy_admin": u.role == "admin"}}
 
 
-def _purpose(purpose: str) -> str:
-    if purpose not in PURPOSES:
-        raise HTTPException(400, "Choose a purpose for this search. Every search is logged with its purpose.")
-    return purpose
+def _deny(db: Session, request: Request, user: User, action: str, purpose: str, query: str,
+          e: governance.PurposeDenied, policy_version: int, input_type: str | None = None):
+    """Refused searches and report views are audited too: they feed the access review."""
+    audit.record(db, action=action, user=user, purpose=purpose[:32], query=query, outcome=e.message,
+                 request=request, details={"code": e.code, "policy_version": policy_version,
+                                           **({"input_type": input_type} if input_type else {})})
+    db.commit()
+    raise HTTPException(e.status, e.message, headers={"X-Denial-Code": e.code})
 
 
 def create_app() -> FastAPI:
@@ -101,7 +119,7 @@ def create_app() -> FastAPI:
         try:
             user = auth.authenticate(db, body.email, body.password)
         except auth.LoginError as e:
-            audit.record(db, action="login_failed", purpose="auth", query=body.email.strip().lower(),
+            audit.record(db, action="login_failed", purpose="auth", query=body.email.strip().lower()[:254],
                          outcome=e.message, request=request)
             db.commit()
             raise HTTPException(e.status_code, e.message)
@@ -110,7 +128,7 @@ def create_app() -> FastAPI:
         db.commit()
         response.set_cookie(auth.COOKIE, token, httponly=True, secure=get_settings().cookie_secure,
                             samesite="strict", max_age=get_settings().session_hours * 3600, path="/")
-        return _me(Principal(user, sess))
+        return _me(Principal(user, sess), db)
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response, p: Principal = Depends(require_csrf),
@@ -122,8 +140,10 @@ def create_app() -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/me")
-    def me(p: Principal = Depends(current_principal)):
-        return _me(p)
+    def me(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+        out = _me(p, db)
+        db.commit()   # the first request on a fresh database activates the policy file
+        return out
 
     # ---------------------------------------------------------------- search and reports
     @app.get("/api/meta")
@@ -136,39 +156,61 @@ def create_app() -> FastAPI:
         pending = db.scalar(select(func.count()).select_from(RecordLink)
                             .where(RecordLink.status.in_(("review", "unmatched")))) or 0
         props = db.scalar(select(func.count()).select_from(Property).where(Property.is_current)) or 0
-        return {"roles": ROLES, "purposes": PURPOSES, "examples": examples,
-                "stats": {"properties": props, "pending_review": pending if _me(p)["can"]["review"] else None}}
+        policy, row = governance.active(db)
+        allowed = governance.allowed_purposes(policy, p.user, governance.organisation(db, p.user))
+        return {"roles": ROLES, "purposes": {x.key: x.label for x in allowed},
+                "purpose_details": [x.public() for x in allowed], "policy_version": row.version,
+                "name_search_allowed": p.user.role in policy.name_search_roles and any(x.name_search for x in allowed),
+                "examples": examples,
+                "stats": {"properties": props,
+                          "pending_review": pending if _me(p, db)["can"]["review"] else None}}
 
     @app.get("/api/search")
-    def do_search(request: Request, q: str = Query("", max_length=120), purpose: str = "",
-                  p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
-        _purpose(purpose)
+    def do_search(request: Request, q: str = Query("", max_length=120), purpose: str = Query("", max_length=32),
+                  ref: str = Query("", max_length=64), p: Principal = Depends(current_principal),
+                  db: Session = Depends(get_db)):
         q = q.strip()
+        policy, row = governance.active(db)
+        kind = classify(q) if q else None
+        try:
+            chosen = governance.check_access(db, policy, p.user, purpose, ref, input_type=kind or "none")
+        except governance.PurposeDenied as e:
+            _deny(db, request, p.user, "search_denied", purpose, q, e, row.version, kind)
         if not q:
             raise HTTPException(400, "Enter something to search for.")
         kind, hits = search(db, q)
-        audit.record(db, action="search", user=p.user, purpose=purpose, query=q,
-                     outcome=f"{len(hits)} result(s)", request=request)
+        audit.record(db, action="search", user=p.user, purpose=chosen.key, query=q,
+                     outcome=f"{len(hits)} result(s)", request=request,
+                     details={"input_type": kind, "policy_version": row.version,
+                              **({"reference": ref.strip()} if ref.strip() else {})})
         db.commit()
         return {"query": q, "input_type": kind, "results": [h.summary for h in hits]}
 
     @app.get("/api/property/{public_id}")
-    def report(public_id: str, request: Request, purpose: str = "", p: Principal = Depends(current_principal),
+    def report(public_id: str, request: Request, purpose: str = Query("", max_length=32),
+               ref: str = Query("", max_length=64), p: Principal = Depends(current_principal),
                db: Session = Depends(get_db)):
-        _purpose(purpose)
+        policy, row = governance.active(db)
+        try:
+            governance.check_access(db, policy, p.user, purpose, ref)
+        except governance.PurposeDenied as e:
+            _deny(db, request, p.user, "report_denied", purpose, public_id[:20], e, row.version)
         if not PUBLIC_ID.fullmatch(public_id):
             raise HTTPException(404, "No such property.")
         prop = db.scalar(select(Property).where(Property.public_id == public_id, Property.is_current))
         if prop is None:
             raise HTTPException(404, "No such property.")
         audit.record(db, action="view_report", user=p.user, purpose=purpose, query=public_id,
-                     outcome=prop.display, request=request)
+                     outcome=prop.display, request=request,
+                     details={"policy_version": row.version, **({"reference": ref.strip()} if ref.strip() else {})})
         db.commit()
         return {**prop.report, "freshness": sync.freshness(db)}
 
     # ---------------------------------------------------------------- review queue
     @app.get("/api/review")
     def review_queue(p: Principal = Depends(require_roles("official", "admin")), db: Session = Depends(get_db)):
+        if p.user.role == "official" and not _government_official(db, p.user):
+            raise HTTPException(403, "Only officials of an active government organisation can see the review queue.")
         links = db.scalars(select(RecordLink).where(RecordLink.status != "auto")).all()
         props = {r.id: r for r in db.scalars(select(Property))}
         by_pub = {r.public_id: r for r in props.values()}
@@ -205,7 +247,7 @@ def create_app() -> FastAPI:
     @app.post("/api/review/decision")
     def decide(body: DecisionIn, request: Request, p: Principal = Depends(require_csrf),
                db: Session = Depends(get_db)):
-        if p.user.role != "official":
+        if not _government_official(db, p.user):
             raise HTTPException(403, "Only a government official can resolve review items.")
         d = ReviewDecision(source=body.source, source_ref=body.ref, decision=body.decision,
                            property_public_id=body.property_id, note=body.note.strip(), user_id=p.user.id)
@@ -291,12 +333,32 @@ def create_app() -> FastAPI:
 
     # ---------------------------------------------------------------- audit log
     @app.get("/api/audit")
-    def audit_log(limit: int = Query(200, ge=1, le=1000), p: Principal = Depends(require_roles("admin")),
+    def audit_log(request: Request, limit: int = Query(200, ge=1, le=1000),
+                  action: str = Query("", max_length=40), user: str = Query("", max_length=254),
+                  purpose: str = Query("", max_length=32), p: Principal = Depends(require_roles("admin")),
                   db: Session = Depends(get_db)):
-        rows = db.execute(select(AuditEntry, User.display_name).outerjoin(User, User.id == AuditEntry.user_id)
-                          .order_by(AuditEntry.id.desc()).limit(limit))
-        return {"roles": ROLES, "purposes": AUDIT_PURPOSES, "entries": [
-            {"time": a.at.isoformat(), "user": name or "", "role": a.role, "purpose": a.purpose,
-             "action": a.action, "query": a.query, "outcome": a.outcome, "ip": a.client_ip} for a, name in rows]}
+        q = (select(AuditEntry, User.display_name, User.email, Organisation.name)
+             .outerjoin(User, User.id == AuditEntry.user_id)
+             .outerjoin(Organisation, Organisation.id == AuditEntry.organisation_id))
+        if action:
+            q = q.where(AuditEntry.action == action)
+        if purpose:
+            q = q.where(AuditEntry.purpose == purpose)
+        if user:
+            q = q.where(User.email == user.strip().lower())
+        rows = db.execute(q.order_by(AuditEntry.id.desc()).limit(limit)).all()
+        filters = ", ".join(f"{k}={v}" for k, v in (("action", action), ("user", user), ("purpose", purpose)) if v)
+        # Reading the audit log is itself audited.
+        audit.record(db, action="audit_viewed", user=p.user, purpose="audit", query=filters or "(no filter)",
+                     outcome=f"{len(rows)} entries", request=request)
+        db.commit()
+        policy, _ = governance.active(db)
+        return {"roles": ROLES, "purposes": {**{k: x.label for k, x in policy.purposes.items()},
+                                             **OTHER_AUDIT_PURPOSES}, "entries": [
+            {"time": a.at.isoformat(), "user": name or "", "email": email or "", "organisation": org,
+             "role": a.role, "purpose": a.purpose, "action": a.action, "query": a.query, "outcome": a.outcome,
+             "ip": a.client_ip, "details": a.details, "redacted": a.redacted_at is not None}
+            for a, name, email, org in rows]}
 
+    privacy_api.register(app)
     return app

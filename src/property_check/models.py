@@ -3,6 +3,9 @@ Database tables.
 
 Source of truth (never rewritten by the pipeline):
   users, user_sessions, source_records, review_decisions, audit_log, ingest_batches
+Privacy governance (migration 0005, see docs/PRIVACY.md):
+  organisations, governance_policies, notice_acknowledgements, privacy_requests (+ events),
+  uploaded_documents, privacy_incidents (+ events), retention_runs, legal_holds, access_reviews
 Derived (rebuilt on every recompute from the tables above):
   properties.summary/report, property_parties, record_links, flags, company_cins
 """
@@ -10,7 +13,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, DateTime, Float, ForeignKey,
-                        Integer, String, Text, UniqueConstraint, func)
+                        Integer, LargeBinary, String, Text, UniqueConstraint, func)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -28,6 +31,20 @@ def _in(col, values):
     return f"{col} IN ({', '.join(repr(v) for v in values)})"
 
 
+ORG_KINDS = ("bank", "government", "law_firm", "platform", "other")
+
+
+class Organisation(Base):
+    """The bank, department or firm a user works for. Bank and official users must belong to one."""
+    __tablename__ = "organisations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), unique=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    __table_args__ = (CheckConstraint(_in("kind", ORG_KINDS), name="ck_organisations_kind"),)
+
+
 class User(Base):
     __tablename__ = "users"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -40,6 +57,8 @@ class User(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    organisation_id: Mapped[int | None] = mapped_column(ForeignKey("organisations.id"), index=True)
+    erased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (CheckConstraint(_in("role", ROLES), name="ck_users_role"),)
 
 
@@ -250,7 +269,11 @@ class ReviewDecision(Base):
 
 
 class AuditEntry(Base):
-    """Append-only: a database trigger rejects UPDATE and DELETE."""
+    """
+    Append-only: a database trigger rejects DELETE, TRUNCATE and every UPDATE except one: retention
+    or erasure may blank query, outcome and client_ip (and drop keys from details) once, inside a
+    transaction that has declared a retention run. Who, when, role, purpose and action stay forever.
+    """
     __tablename__ = "audit_log"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
@@ -261,6 +284,168 @@ class AuditEntry(Base):
     query: Mapped[str] = mapped_column(Text, default="")
     outcome: Mapped[str] = mapped_column(Text, default="")
     client_ip: Mapped[str] = mapped_column(String(45), default="")
+    organisation_id: Mapped[int | None] = mapped_column(ForeignKey("organisations.id"))
+    details: Mapped[dict] = mapped_column(default=dict)   # input_type, reference, policy_version, denial code
+    redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class GovernancePolicy(Base):
+    """One version of the privacy policy. Immutable except for deactivation (DB trigger)."""
+    __tablename__ = "governance_policies"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, unique=True)
+    policy: Mapped[dict]
+    policy_hash: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str] = mapped_column(Text, default="")
+    activated_by: Mapped[str] = mapped_column(String(254), default="")
+    activated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class NoticeAcknowledgement(Base):
+    """Append-only: a user acknowledged a version of the privacy notice."""
+    __tablename__ = "notice_acknowledgements"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    notice_version: Mapped[str] = mapped_column(String(40))
+    policy_version: Mapped[int] = mapped_column(Integer)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+REQUEST_KINDS = ("access", "correction", "erasure", "grievance")
+REQUEST_STATUSES = ("submitted", "in_progress", "awaiting_requester", "resolved", "rejected", "withdrawn")
+
+
+class PrivacyRequest(Base):
+    __tablename__ = "privacy_requests"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ref: Mapped[str | None] = mapped_column(String(12), unique=True)     # PR-000001, set after insert
+    kind: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(20), default="submitted")
+    requester_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    organisation_id: Mapped[int | None] = mapped_column(ForeignKey("organisations.id"))
+    subject: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text)
+    source: Mapped[str | None] = mapped_column(String(16))               # correction of a registry record
+    source_ref: Mapped[str | None] = mapped_column(String(64))
+    property_public_id: Mapped[str | None] = mapped_column(String(16))
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    assigned_to: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    resolution: Mapped[str] = mapped_column(Text, default="")
+    outcome_code: Mapped[str] = mapped_column(String(32), default="")    # e.g. referred_to_source, account_erased
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint(_in("kind", REQUEST_KINDS), name="ck_privacy_requests_kind"),
+                      CheckConstraint(_in("status", REQUEST_STATUSES), name="ck_privacy_requests_status"))
+
+
+class PrivacyRequestEvent(Base):
+    """Append-only history of a privacy request."""
+    __tablename__ = "privacy_request_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("privacy_requests.id"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    actor_role: Mapped[str] = mapped_column(String(16), default="")
+    kind: Mapped[str] = mapped_column(String(24))
+    from_status: Mapped[str | None] = mapped_column(String(20))
+    to_status: Mapped[str | None] = mapped_column(String(20))
+    note: Mapped[str] = mapped_column(Text, default="")
+    visible_to_requester: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class UploadedDocument(Base):
+    """A supporting document attached to a privacy request. Deletable by retention only."""
+    __tablename__ = "uploaded_documents"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("privacy_requests.id"), index=True)
+    uploaded_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    filename: Mapped[str] = mapped_column(String(120))
+    content_type: Mapped[str] = mapped_column(String(40))
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+INCIDENT_SEVERITIES = ("low", "medium", "high", "critical")
+INCIDENT_STATUSES = ("open", "investigating", "contained", "resolved", "closed")
+
+
+class PrivacyIncident(Base):
+    __tablename__ = "privacy_incidents"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ref: Mapped[str | None] = mapped_column(String(12), unique=True)     # PI-000001, set after insert
+    title: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text)
+    severity: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    categories: Mapped[list] = mapped_column(JSONB, default=list)
+    affected_estimate: Mapped[int | None] = mapped_column(Integer)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reported_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    board_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    principals_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint(_in("severity", INCIDENT_SEVERITIES), name="ck_privacy_incidents_severity"),
+                      CheckConstraint(_in("status", INCIDENT_STATUSES), name="ck_privacy_incidents_status"))
+
+
+class PrivacyIncidentEvent(Base):
+    """Append-only history of an incident."""
+    __tablename__ = "privacy_incident_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    incident_id: Mapped[int] = mapped_column(ForeignKey("privacy_incidents.id"), index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    kind: Mapped[str] = mapped_column(String(24))
+    from_status: Mapped[str | None] = mapped_column(String(16))
+    to_status: Mapped[str | None] = mapped_column(String(16))
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+class RetentionRun(Base):
+    """A retention preview or execution, with per-category results. Kept permanently."""
+    __tablename__ = "retention_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mode: Mapped[str] = mapped_column(String(10))                        # preview | execute
+    status: Mapped[str] = mapped_column(String(12), default="running")  # running | succeeded | failed
+    triggered_by: Mapped[str] = mapped_column(String(254))
+    note: Mapped[str] = mapped_column(Text, default="")
+    policy_version: Mapped[int] = mapped_column(Integer)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    results: Mapped[dict] = mapped_column(default=dict)
+
+
+class LegalHold(Base):
+    """Stops retention and erasure from touching a user's records (or a whole category)."""
+    __tablename__ = "legal_holds"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)
+    category: Mapped[str | None] = mapped_column(String(32))
+    reason: Mapped[str] = mapped_column(Text)
+    placed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    released_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    release_note: Mapped[str] = mapped_column(Text, default="")
+    __table_args__ = (CheckConstraint("(user_id IS NULL) <> (category IS NULL)", name="ck_legal_holds_scope"),)
+
+
+class AccessReview(Base):
+    """An administrator's sign-off that they reviewed data access for a period."""
+    __tablename__ = "access_reviews"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    reviewer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str] = mapped_column(Text)
+    findings: Mapped[dict] = mapped_column(default=dict)
 
 
 class ApiUsage(Base):

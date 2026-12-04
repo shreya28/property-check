@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, delete, text
+from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.engine import make_url
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +26,7 @@ from property_check.api import create_app  # noqa: E402
 from property_check.auth import hash_password  # noqa: E402
 from property_check.cli import migrate  # noqa: E402
 from property_check.config import get_settings  # noqa: E402
-from property_check.models import ReviewDecision, User  # noqa: E402
+from property_check.models import Organisation, ReviewDecision, User  # noqa: E402
 from property_check.pipeline import ingest, recompute  # noqa: E402
 
 
@@ -53,12 +53,30 @@ def session(database):
         yield s
 
 
+TEST_ORGS = {"bank": ("Test Bank (synthetic)", "bank"),
+             "official": ("Test Revenue Department (synthetic)", "government")}
+
+
+def org_id(name: str, kind: str) -> int:
+    with db.session() as s:
+        org = s.scalar(select(Organisation).where(Organisation.name == name))
+        if org is None:
+            org = Organisation(name=name, kind=kind)
+            s.add(org)
+            s.commit()
+        return org.id
+
+
 @pytest.fixture
 def make_user(database):
-    def _make(role: str, password: str = PASSWORD) -> str:
+    """Bank and official users belong to a test organisation unless `org` says otherwise (None = none)."""
+    def _make(role: str, password: str = PASSWORD, org: tuple | None | bool = True) -> str:
         email = f"{role}-{uuid.uuid4().hex[:8]}@example.test"
+        if org is True:
+            org = TEST_ORGS.get(role)
         with db.session() as s:
-            s.add(User(email=email, display_name=f"Test {role}", role=role, password_hash=hash_password(password)))
+            s.add(User(email=email, display_name=f"Test {role}", role=role, password_hash=hash_password(password),
+                       organisation_id=org_id(*org) if org else None))
             s.commit()
         return email
     return _make
@@ -70,11 +88,16 @@ def client(database):
         yield c
 
 
-def login(client: TestClient, email: str, password: str = PASSWORD) -> str:
-    """Sign in and return the CSRF token."""
+def login(client: TestClient, email: str, password: str = PASSWORD, acknowledge: bool = True) -> str:
+    """Sign in, acknowledge the current privacy notice (unless told not to) and return the CSRF token."""
     r = client.post("/api/auth/login", json={"email": email, "password": password})
     assert r.status_code == 200, r.text
-    return r.json()["csrf"]
+    csrf = r.json()["csrf"]
+    if acknowledge:
+        version = client.get("/api/privacy/notice").json()["version"]
+        r = client.post("/api/privacy/notice/acknowledge", json={"version": version}, headers={"X-CSRF-Token": csrf})
+        assert r.status_code == 200, r.text
+    return csrf
 
 
 @pytest.fixture

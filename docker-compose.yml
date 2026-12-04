@@ -22,6 +22,11 @@ services:
     environment:
       PC_DATABASE_URL: postgresql+psycopg://property_check:${POSTGRES_PASSWORD}@db/property_check
       PC_COOKIE_SECURE: "false"   # local http only; put TLS in front and set true anywhere else
+      # Key for encrypted retention archives: from a secrets manager, never committed.
+      # Generate with `property-check privacy archive-key`. Without it, archive_* rules refuse to run.
+      PC_ARCHIVE_KEY: ${PC_ARCHIVE_KEY:-}
+    volumes:
+      - archives:/app/archives
     ports:
       - "127.0.0.1:${PC_HOST_PORT:-8000}:8000"
 
@@ -46,3 +51,4 @@ services:
 
 volumes:
   pgdata:
+  archives:

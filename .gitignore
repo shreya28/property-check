@@ -8,3 +8,6 @@ __pycache__/
 
 # evaluation output (property-check evaluate)
 reports/
+
+# encrypted retention archives (property-check privacy retention)
+archives/

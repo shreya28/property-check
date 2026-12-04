@@ -10,7 +10,8 @@ def client_ip(request: Request | None) -> str:
 
 
 def record(db: Session, *, action: str, user: User | None = None, purpose: str = "", query: str = "",
-           outcome: str = "", request: Request | None = None) -> None:
+           outcome: str = "", request: Request | None = None, details: dict | None = None) -> None:
     """Add an audit entry to the current transaction. The caller commits."""
     db.add(AuditEntry(user_id=user.id if user else None, role=user.role if user else "", purpose=purpose,
-                      action=action, query=query[:500], outcome=outcome[:1000], client_ip=client_ip(request)))
+                      action=action, query=query[:500], outcome=outcome[:1000], client_ip=client_ip(request),
+                      organisation_id=user.organisation_id if user else None, details=details or {}))

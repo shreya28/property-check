@@ -249,3 +249,42 @@ details[open] summary { margin-bottom: 12px; }
 .callout { padding: 10px 12px; border-radius: 8px; margin: 8px 0; font-size: .9rem; }
 .callout.high { background: var(--high-bg); border: 1px solid var(--high-border); color: var(--high); }
 .callout.medium { background: var(--medium-bg); border: 1px solid var(--medium-border); color: var(--medium); }
+
+/* ---------------------------------------------------------------- privacy (milestone 3) */
+.user-org { color: var(--text-3); font-size: .85rem; }
+.notice-card { max-width: 760px; }
+.notice-text p { margin: 0 0 .8rem; line-height: 1.55; }
+.subtabs { display: flex; flex-wrap: wrap; gap: .25rem; margin: 0 0 1rem; border-bottom: 1px solid var(--border); }
+.subtabs a { padding: .5rem .8rem; color: var(--text-2); text-decoration: none; border-bottom: 2px solid transparent; }
+.subtabs a[aria-current="page"] { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+#privacy-body > .panel, #padmin-body > .panel, #padmin-body > .callout { margin-bottom: 1rem; }
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+.stat { display: flex; flex-direction: column; gap: .25rem; padding: .9rem 1rem; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); text-decoration: none; box-shadow: var(--shadow); }
+.stat:hover { border-color: var(--primary); }
+.stat-num { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stack { display: flex; flex-direction: column; gap: .25rem; max-width: 640px; margin-top: 1rem; }
+.inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin: .5rem 0; }
+.inline-form .field { margin: 0; }
+.filter-row { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin-bottom: .5rem; }
+.filter-row label { display: flex; flex-direction: column; font-size: .85rem; color: var(--text-2); gap: .2rem; }
+.filter-row input { padding: .4rem .5rem; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
+.checks { display: inline-flex; flex-wrap: wrap; gap: .5rem; }
+.check { display: inline-flex; align-items: center; gap: .3rem; font-size: .9rem; }
+textarea.input, select.input, input.input { width: 100%; box-sizing: border-box; }
+.input-num { max-width: 8rem; }
+.btn-danger { background: var(--high-bg); color: var(--high); border-color: var(--high-border); }
+.btn-danger:hover { background: var(--high); color: #fff; }
+.linklike { background: none; border: 0; padding: 0; color: var(--primary); text-decoration: underline; cursor: pointer; font: inherit; }
+.plain { list-style: none; padding: 0; margin: .25rem 0; }
+.plain li { padding: .2rem 0; }
+.timeline li.is-internal { opacity: .8; border-left: 3px dashed var(--medium-border); padding-left: .5rem; }
+.tl-head .badge { margin-left: .4rem; }
+tr.is-redacted td { color: var(--text-3); }
+tr.is-flagged td:first-child { box-shadow: inset 3px 0 0 var(--medium); }
+.incident { border-top: 1px solid var(--border); padding: .75rem 0; }
+.incident h3 { margin: 0 0 .25rem; font-size: 1rem; }
+code { font-family: var(--mono); font-size: .85em; }
+#privacy-body .panel, #padmin-body .panel { background: var(--surface); padding: 16px 18px; box-shadow: var(--shadow); }
+#privacy-body .panel h2, #padmin-body .panel h2 { margin: 0 0 .5rem; font-size: 1.15rem; }
+#privacy-body .callout, #padmin-body .callout, .callout:not([class*=" "]) { background: var(--info-bg); border: 1px solid var(--info-border); }

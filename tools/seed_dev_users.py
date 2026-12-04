@@ -17,12 +17,26 @@ from sqlalchemy import select
 from property_check import db
 from property_check.auth import hash_password
 from property_check.config import get_settings
-from property_check.models import User
+from property_check.models import Organisation, User
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".dev-accounts.txt"
 ROLES = {"citizen": "Demo Citizen", "bank": "Demo Bank Officer", "official": "Demo Revenue Official",
          "admin": "Demo Administrator"}
+# Synthetic organisations; bank and official users must belong to one to search.
+ORGS = {"bank": ("Demo Bank (synthetic)", "bank"), "official": ("Demo Revenue Department (synthetic)", "government")}
+
+
+def org_for(s, role):
+    if role not in ORGS:
+        return None
+    name, kind = ORGS[role]
+    org = s.scalar(select(Organisation).where(Organisation.name == name))
+    if org is None:
+        org = Organisation(name=name, kind=kind)
+        s.add(org)
+        s.flush()
+    return org.id
 
 
 def main() -> None:
@@ -33,16 +47,31 @@ def main() -> None:
     with db.session() as s:
         for role, name in ROLES.items():
             email = f"{role}@demo.property-check.test"
-            if s.scalar(select(User).where(User.email == email)):
-                lines.append(f"{role:<9} {email}  (already existed; password unchanged)")
+            existing = s.scalar(select(User).where(User.email == email))
+            if existing:
+                if existing.organisation_id is None and role in ORGS:
+                    existing.organisation_id = org_for(s, role)
+                    lines.append(f"{role:<9} {email}  (already existed; linked to {ORGS[role][0]})")
+                else:
+                    lines.append(f"{role:<9} {email}  (already existed; password unchanged)")
                 continue
             password = secrets.token_urlsafe(18)
-            s.add(User(email=email, display_name=name, role=role, password_hash=hash_password(password)))
+            s.add(User(email=email, display_name=name, role=role, password_hash=hash_password(password),
+                       organisation_id=org_for(s, role)))
             lines.append(f"{role:<9} {email}  {password}")
         s.commit()
-    OUT.write_text("Local development accounts. Do not share or commit.\n\n" + "\n".join(lines) + "\n")
-    OUT.chmod(0o600)
-    print(f"Wrote {len(lines)} accounts to {OUT.name}")
+    created = [line for line in lines if "(already existed" not in line]
+    for line in lines:
+        if "(already existed" in line:
+            print(line)   # no secrets on these lines
+    if created:   # append, so passwords of earlier accounts are never lost
+        new_file = not OUT.exists()
+        with open(OUT, "a") as f:
+            if new_file:
+                f.write("Local development accounts. Do not share or commit.\n\n")
+            f.write("\n".join(created) + "\n")
+        OUT.chmod(0o600)
+        print(f"Added {len(created)} accounts to {OUT.name}")
 
 
 if __name__ == "__main__":

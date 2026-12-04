@@ -128,6 +128,16 @@ Sections 2.1 to 2.3 describe milestone 1. Since then:
   - **Synthetic data:** expanded with 13 new hard scenarios.
   - **Results (synthetic only):** 100% precision and recall on the demo set and three held-out synthetic sets. That proves consistency, not real-world accuracy.
   - **Tests:** 161 pass.
+- **Privacy governance (Milestone 3):** see `docs/PRIVACY.md`.
+  - **Data inventory:** eleven categories with classifications and hard limits on what retention may do to each. Source records and review decisions can only be retained.
+  - **Purpose limitation:** a versioned policy in the database. Each purpose lists the roles and organisation kinds that may use it, and whether it allows name search and needs a reference. Every search and report view is checked, and refusals are audited with a reason code. Admins can only search against an open privacy case.
+  - **Access control:** organisations (bank, government and others) that can be suspended. Bank and official users must belong to one, and officials need a government organisation to review. Citizens can't search by name. Name searches have a daily limit.
+  - **Privacy notice:** versioned, and acknowledgement is required before searching.
+  - **Retention:** configurable per category. Preview and confirmed runs, legal holds, Fernet-encrypted archives, a 30-day floor, and review-due counts for retained records. The audit log trigger allows only a narrow redaction.
+  - **Privacy requests:** access, correction, erasure and grievance, with due dates, an append-only history and documents. Erasure pseudonymises the account. Corrections to registry data are referred to the source department, never applied.
+  - **Incidents, access review and audit:** an incident register with a Board-report deadline flag, and per-user access review with sign-off. Admin dashboard and audit filters; reading the audit log is audited.
+  - **Tests:** 242 pass (161 earlier, one tightened, plus 81 new).
+  - **Not a legal certification:** every period, legal basis and the notice text need counsel.
 
 ## 3. What has to be improved to become a live, useful product
 
@@ -137,7 +147,7 @@ Ordered by what blocks real users first.
 1. **Real data access.** There is no live connection to DORIS, DLRC, CERSAI or MCA21; only CSV connectors exist. Going live needs data-sharing agreements or official APIs/exports, plus a connector per source behind the existing interface (incremental sync, retries, schema-drift detection, source freshness shown on reports).
    - Unknowns to confirm: whether each portal offers an API, how CERSAI's paid search would work at volume, and whether the public MCA21 index exposes property details.
 2. **Validation on real records.** The 100% accuracy is on data we generated, so it proves little. The evaluation framework, answer-key format and versioned thresholds now exist (`docs/MATCHING.md`). What's missing is an authorised, anonymised real sample labelled in the same format. Then measure, tune with `matching diff` and `activate`, and gate releases on `evaluate --min-precision`. Never auto-link without measured precision.
-3. **Legal and compliance.** DPDP Act 2023 obligations: purpose limitation, notice, retention and deletion, grievance officer, data processing agreements. The terms must say the report is not legal title verification. Decide who may search whom: should a citizen be able to search any person's name, or only a property? Secure the Revenue Department's agreement on use.
+3. **Legal and compliance.** The privacy controls now exist (Milestone 3, `docs/PRIVACY.md`), but their settings are placeholders: legal basis per activity, retention periods, notice text, response and breach timelines, grievance officer appointment, identity verification for requests, and data processing agreements all need counsel (full list in `docs/PRIVACY.md`). The terms must say the report is not legal title verification. Decide who may search whom: should a citizen be able to search any person's name, or only a property? Secure the Revenue Department's agreement on use.
 4. **Production security.** HTTPS everywhere, two-factor login for officials and admins, single sign-on for government and bank users, per-IP rate limiting and bot protection on search, secrets in a secret manager, dependency and vulnerability scanning, and a third-party penetration test.
 5. **Hosting.** A managed PostgreSQL with backups and tested point-in-time restore, an environment in India (data residency to confirm), staging and production separation, CI/CD with tests on every change, and monitoring and alerting with error tracking.
 
@@ -152,7 +162,7 @@ Ordered by what blocks real users first.
 11. **Report quality:** a printable certified-style PDF with a timestamp and data-freshness stamp; alerts when a watched property changes; an API for banks' loan systems.
 12. **Accessibility and devices:** a WCAG 2.1 AA audit, a mobile-first layout check, and Hindi user-interface text.
 13. **Pricing and operations:** a free tier for citizens and paid bank or enterprise access are possibilities, **not decided**; a support process; analytics that respect privacy.
-14. **Audit-log lifecycle:** retention, archiving, and admin search and export.
+14. **Audit-log lifecycle:** retention, archiving and admin search are done (Milestone 3); export is not.
 
 ---
 
@@ -161,7 +171,7 @@ Ordered by what blocks real users first.
 - Which data source comes first, and through what agreement?
 - Where it is hosted, and data-residency requirements.
 - The legal entity that operates it and owns the data agreements.
-- Whether name search is allowed for citizens at all, given privacy.
+- Whether name search is allowed for citizens at all, given privacy. It is off for citizens today; it is one line in `config/privacy.toml`.
 
 ---
 
