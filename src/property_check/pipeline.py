@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from . import reports
 from .connectors import registry
 from .matching import engine as E
+from .processing import prepare_row
 from .matching import normalise as N
 from .models import CompanyCin, Flag, Property, PropertyParty, RecordLink, ReviewDecision, SourceRecord
 
@@ -56,7 +57,7 @@ def latest_rows(session: Session) -> dict[str, list[dict]]:
     for source, normalized in session.execute(select(SourceRecord.source, SourceRecord.normalized)
                                               .where(SourceRecord.is_latest)):
         if source in feeds:
-            rows[feeds[source]].append(normalized)
+            rows[feeds[source]].append(prepare_row(feeds[source], normalized))
     return rows
 
 

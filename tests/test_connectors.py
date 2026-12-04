@@ -20,7 +20,7 @@ SPEC = registry.SourceSpec(source="TFEED", title="Test feed", schema=SCHEMA, fee
 
 def api_config(**extra):
     env = {"PC_TFEED_CONNECTOR": "api", "PC_TFEED_API_BASE_URL": "https://feed.example.test",
-           "PC_TFEED_API_TOKEN": TOKEN, **extra}
+           "PC_TFEED_API_TOKEN": TOKEN, "PC_TFEED_API_AUTHORIZATION_REF": "TEST-AGREEMENT-1", **extra}
     return registry.config_for(SPEC, env), env
 
 
@@ -66,11 +66,12 @@ def test_api_mode_stays_disabled_until_configured(source):
 
 def test_api_config_problems_are_reported(monkeypatch):
     monkeypatch.delenv("PC_TFEED_API_TOKEN", raising=False)
-    cfg = registry.config_for(SPEC, {"PC_TFEED_CONNECTOR": "api", "PC_TFEED_API_BASE_URL": "https://x.test"})
+    cfg = registry.config_for(SPEC, {"PC_TFEED_CONNECTOR": "api", "PC_TFEED_API_BASE_URL": "https://x.test",
+                                     "PC_TFEED_API_AUTHORIZATION_REF": "TEST-1"})
     with pytest.raises(ConfigError, match="PC_TFEED_API_TOKEN"):
         HttpJsonConnector(SPEC, cfg).check()
     insecure = registry.config_for(SPEC, {"PC_TFEED_CONNECTOR": "api", "PC_TFEED_API_BASE_URL": "http://x.test",
-                                          "PC_TFEED_API_AUTH": "none"})
+                                          "PC_TFEED_API_AUTH": "none", "PC_TFEED_API_AUTHORIZATION_REF": "TEST-1"})
     with pytest.raises(ConfigError, match="https"):
         HttpJsonConnector(SPEC, insecure).check()
     with pytest.raises(ConfigError, match="not valid JSON"):

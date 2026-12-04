@@ -235,7 +235,8 @@ def create_app() -> FastAPI:
 
     @app.get("/api/admin/sources")
     def sources_overview(p: Principal = Depends(require_roles("admin")), db: Session = Depends(get_db)):
-        return sync.overview(db)
+        from . import processing
+        return {**sync.overview(db), "processing": processing.overview()}
 
     @app.get("/api/admin/sources/{source}/runs/{run_id}/rejections")
     def run_rejections(source: str, run_id: int, p: Principal = Depends(require_roles("admin")),

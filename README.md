@@ -27,6 +27,9 @@ createdb property_check
 
 Data sources are explained in [docs/CONNECTORS.md](docs/CONNECTORS.md): how each connector works,
 sync tracking, configuration, adding a source, and the official access still required.
+Costs, licences, quotas and privacy rules for every service and tool are in
+[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md). All integration settings live in `config/integrations.toml`.
+`property-check integrations` checks that configuration; `property-check usage` shows this month's API use.
 
 Roles: `citizen` and `bank` can search and read reports; `official` can also resolve
 the review queue; `admin` can view the review queue and the audit log. There are no
@@ -111,7 +114,9 @@ review_decisions  ------------------------>  recompute()  ->  properties, record
 ## What's not done
 - **Live data:** the connector framework is ready, but there is no official access to DORIS, DLRC, CERSAI or MCA21 yet, so every source still runs on CSV. See [docs/CONNECTORS.md](docs/CONNECTORS.md#7-external-permissions-still-required).
 - **Scale:** the full recompute on each change is fine for the demo (well under a second) but not for city-scale data. It needs incremental, per-property recompute.
-- **Language:** no Hindi or Devanagari support, and no text recognition for older deeds.
+- **Language:** Devanagari names and addresses are transliterated locally for matching, but the result is
+  approximate and not validated on real records. OCR for scanned deeds is built (Tesseract, local) but not
+  yet installed or tested on real scans.
 - **Coverage:** no court cases, property-tax dues, DDA lease status or ULPIN.
 - **Accounts:** no self-service password reset or admin user screens (users come from the CLI), no single sign-on, no two-factor login.
 - **Rate limiting:** only per-account lockout. Per-IP rate limiting belongs in front of the app.

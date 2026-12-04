@@ -85,7 +85,7 @@ class SourceRecord(Base):
 
 SYNC_STATUSES = ("queued", "running", "succeeded", "failed", "schema_blocked", "skipped")
 SOURCE_STATUSES = ("never_synced", "ok", "running", "failed", "auth_failed", "schema_changed", "disabled",
-                   "not_configured")
+                   "not_configured", "quota_exceeded")
 
 
 class SyncRun(Base):
@@ -222,3 +222,18 @@ class AuditEntry(Base):
     query: Mapped[str] = mapped_column(Text, default="")
     outcome: Mapped[str] = mapped_column(Text, default="")
     client_ip: Mapped[str] = mapped_column(String(45), default="")
+
+
+class ApiUsage(Base):
+    """Monthly API usage per provider (IST months). Costs in paise."""
+    __tablename__ = "api_usage"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    period: Mapped[str] = mapped_column(String(7))             # YYYY-MM
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    failed_calls: Mapped[int] = mapped_column(Integer, default=0)
+    blocked_calls: Mapped[int] = mapped_column(Integer, default=0)   # refused by quota, budget or approval
+    records: Mapped[int] = mapped_column(Integer, default=0)
+    cost_paise: Mapped[int] = mapped_column(BigInteger, default=0)
+    last_call_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (UniqueConstraint("provider", "period", name="uq_api_usage_period"),)

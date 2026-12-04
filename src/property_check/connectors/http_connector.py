@@ -20,8 +20,8 @@ from datetime import datetime, timezone
 
 import httpx
 
-from .base import (AuthError, ConfigError, Connector, ConnectorError, Page, RawRecord, RetryPolicy,
-                   TransientError, redact, with_retries)
+from .base import (AuthError, ConfigError, Connector, ConnectorError, CostNotApprovedError, Meter, Page,
+                   RawRecord, RetryPolicy, TransientError, redact, with_retries)
 
 
 class _RetryableHTTP(TransientError):
@@ -34,10 +34,11 @@ class HttpJsonConnector(Connector):
     kind = "api"
 
     def __init__(self, spec, config, *, transport: httpx.BaseTransport | None = None,
-                 retry: RetryPolicy | None = None):
+                 retry: RetryPolicy | None = None, meter: Meter | None = None):
         super().__init__(spec, config)
         self._transport = transport
         self.retry = retry or RetryPolicy()
+        self.meter = meter or Meter()   # the sync engine swaps in a quota/usage meter
 
     # ---------------------------------------------------------- configuration
     @property
@@ -46,6 +47,12 @@ class HttpJsonConnector(Connector):
 
     def check(self) -> None:
         s = self.config.settings
+        if self.config.kind != "api":
+            raise ConfigError(f"{self.source}: not in API mode; no API calls are made.")
+        if not self.config.authorization_ref.strip():
+            raise ConfigError(f"{self.source}: API mode needs an authorization_ref recording the agreement or "
+                              "written permission that grants access. An adapter existing doesn't mean an "
+                              "official API does.")
         if not self.base_url:
             raise ConfigError(f"{self.source}: API base URL is not configured. "
                               "This source stays disabled until official access is granted.")
@@ -56,6 +63,10 @@ class HttpJsonConnector(Connector):
             raise ConfigError(f"{self.source}: unknown auth type '{auth.type}'.")
         if auth.type != "none" and not auth.secret():
             raise ConfigError(f"{self.source}: credential variable {auth.secret_env} is not set.")
+        limits = self.config.limits
+        problem = limits.paid_usage_problem() if limits else None
+        if problem:
+            raise CostNotApprovedError(f"{self.source}: {problem}. No call was made.")
 
     def _headers(self) -> dict:
         h = {"Accept": "application/json", "User-Agent": "PropertyCheck-connector/1"}
@@ -76,10 +87,19 @@ class HttpJsonConnector(Connector):
         path = self.config.settings.get("records_path", "/records")
 
         def call():
+            self.meter.before_call()          # rate limit, quota and budget: may refuse before calling
             try:
                 r = client.get(path, params=params)
             except (httpx.TimeoutException, httpx.TransportError) as e:
+                self.meter.after_call(False, 0)
                 raise _RetryableHTTP(f"{self.source}: network error ({type(e).__name__}).") from None
+            n = 0
+            if r.status_code == 200:
+                try:
+                    n = len(r.json().get("records") or [])
+                except (ValueError, AttributeError):
+                    n = 0
+            self.meter.after_call(r.status_code == 200, n)
             if r.status_code in (401, 403):
                 raise AuthError(f"{self.source}: the API refused our credentials (HTTP {r.status_code}).")
             if r.status_code == 429 or r.status_code >= 500:

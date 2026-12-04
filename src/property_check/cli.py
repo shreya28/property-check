@@ -7,6 +7,8 @@ Command line.
   property-check worker [--once] [--poll S]      run queued and scheduled syncs in the background
   property-check sources                         show each source's connector, status and freshness
   property-check accept-schema SOURCE            accept a blocked change to a source's fields
+  property-check integrations                    check config: modes, limits, costs, processing providers
+  property-check usage [--period YYYY-MM]        API calls, records and estimated cost this month
   property-check create-user --email E --name N --role R   (asks for the password)
   property-check serve [--host H] [--port P]     run the web app
 """
@@ -70,6 +72,9 @@ def main(argv: list[str] | None = None) -> None:
     p_wrk.add_argument("--once", action="store_true", help="drain due work, then exit")
     p_wrk.add_argument("--poll", type=float, default=5.0)
     sub.add_parser("sources")
+    sub.add_parser("integrations")
+    p_use = sub.add_parser("usage")
+    p_use.add_argument("--period", help="YYYY-MM (IST); default: this month")
     p_acc = sub.add_parser("accept-schema")
     p_acc.add_argument("source")
     p_user = sub.add_parser("create-user")
@@ -128,6 +133,50 @@ def main(argv: list[str] | None = None) -> None:
                   f"last_success={src['last_success_at'] or '-'}  data_as_of={src['data_as_of'] or '-'}")
             if src["config_problem"] or src["last_error"]:
                 print(f"         ! {src['config_problem'] or src['last_error']}")
+    elif args.cmd == "integrations":
+        from . import processing
+        from .connectors import registry
+        for spec in registry.specs():
+            try:
+                cfg = registry.config_for(spec)
+                conn = registry.build_connector(spec, cfg)
+                problem = None
+                if conn is not None:
+                    conn.check()
+                elif cfg.kind == "api":
+                    problem = "API mode but no base_url: stays disabled"
+            except Exception as e:  # noqa: BLE001  report every config problem
+                cfg, problem = None, str(e)
+            lim = cfg.limits if cfg else None
+            mode = {"csv": "CSV import", "api": "Authorized API", "disabled": "Disabled"}.get(cfg.kind if cfg else "", "?")
+            cost = "free" if lim and not lim.is_paid else (
+                f"paid: Rs {lim.cost_per_call_inr}/call, Rs {lim.cost_per_record_inr}/record, budget Rs "
+                f"{lim.monthly_budget_inr}/month, approved={lim.paid_usage_approved}" if lim else "?")
+            print(f"{spec.source:<8} {mode:<15} {cost}")
+            if cfg and cfg.kind == "api":
+                print(f"         authorization_ref: {cfg.authorization_ref or '(none)'}; limits: "
+                      f"{lim.requests_per_minute}/min, {lim.monthly_call_limit} calls/month")
+            if problem:
+                print(f"         ! {problem}")
+        print()
+        for prov in processing.overview():
+            where = "local" if prov["location"] == "local" else "EXTERNAL"
+            print(f"{prov['kind']:<16} {prov['provider']:<16} {where:<9} {prov['licence'] or '-':<34} "
+                  f"{'ready' if prov['available'] else 'unavailable'}: {prov['status']}")
+    elif args.cmd == "usage":
+        from .connectors import registry
+        from .usage import current_period, summary
+        period = args.period or current_period()
+        with db.session() as s:
+            for spec in registry.specs():
+                try:
+                    lim = registry.config_for(spec).limits
+                except Exception:  # noqa: BLE001
+                    lim = None
+                u = summary(s, spec.source, lim, period)
+                print(f"{spec.source:<8} {period}  calls={u['calls']} failed={u['failed_calls']} "
+                      f"blocked={u['blocked_calls']} records={u['records']} est_cost=Rs {u['estimated_cost_inr']:,.2f}"
+                      + (f"  ! {'; '.join(u['alerts'])}" if u["alerts"] else ""))
     elif args.cmd == "accept-schema":
         from .sync import accept_schema
         with db.session() as s:

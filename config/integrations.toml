@@ -1,0 +1,110 @@
+# Property Check: central integration configuration.
+#
+# One place for every data source and processing provider: mode, limits, cost and approvals.
+#   * NO SECRETS in this file. Credentials come only from the environment variables named here
+#     (token_env). The loader refuses keys that look like secrets.
+#   * Environment variables override this file (e.g. PC_DORIS_CONNECTOR=disabled); see
+#     docs/INTEGRATIONS.md for the full list.
+#   * An "api" source runs only with an authorization_ref (the agreement or written permission
+#     that grants access). Implementing an adapter does not mean a government API exists.
+#   * A source with any cost (cost_per_call_inr or cost_per_record_inr above 0) makes no call
+#     until paid_usage_approved = true, approved_by and approved_on are filled in and a
+#     monthly_budget_inr is set.
+
+[defaults]
+alert_at_percent = 80          # dashboard warns when monthly usage passes this share of a limit
+
+# ---------------------------------------------------------------- government registries
+# All four stay in CSV mode until authorised API access or official exports exist.
+
+[sources.DORIS]
+mode = "csv"                   # csv | api | disabled
+csv_path = ""                  # empty: <PC_DATA_DIR>/sources/doris_deeds.csv
+authorization_ref = ""         # e.g. "Revenue Dept letter No. ..., dated ..." (required for api)
+base_url = ""                  # https only; empty keeps API mode unusable
+records_path = "/records"
+auth = "bearer"                # none | bearer | header
+token_env = "PC_DORIS_API_TOKEN"
+requests_per_minute = 30
+monthly_call_limit = 10000
+monthly_record_limit = 0       # 0 = no record cap
+cost_per_call_inr = 0          # unknown until an agreement states it
+cost_per_record_inr = 0
+monthly_budget_inr = 0
+paid_usage_approved = false
+approved_by = ""
+approved_on = ""
+sync_interval_minutes = 0      # 0 = manual syncs only
+
+[sources.DLRC]
+mode = "csv"
+csv_path = ""
+authorization_ref = ""
+base_url = ""
+records_path = "/records"
+auth = "bearer"
+token_env = "PC_DLRC_API_TOKEN"
+requests_per_minute = 30
+monthly_call_limit = 10000
+monthly_record_limit = 0
+cost_per_call_inr = 0
+cost_per_record_inr = 0
+monthly_budget_inr = 0
+paid_usage_approved = false
+approved_by = ""
+approved_on = ""
+sync_interval_minutes = 0
+
+[sources.CERSAI]
+# CERSAI searches are fee-based. Set the agreed per-search fee here before any API use;
+# calls are refused until the cost is approved and a budget is set.
+mode = "csv"
+csv_path = ""
+authorization_ref = ""
+base_url = ""
+records_path = "/records"
+auth = "bearer"
+token_env = "PC_CERSAI_API_TOKEN"
+requests_per_minute = 10
+monthly_call_limit = 1000
+monthly_record_limit = 0
+cost_per_call_inr = 0
+cost_per_record_inr = 0
+monthly_budget_inr = 0
+paid_usage_approved = false
+approved_by = ""
+approved_on = ""
+sync_interval_minutes = 0
+
+[sources.MCA21]
+mode = "csv"
+csv_path = ""
+authorization_ref = ""
+base_url = ""
+records_path = "/records"
+auth = "bearer"
+token_env = "PC_MCA21_API_TOKEN"
+requests_per_minute = 30
+monthly_call_limit = 10000
+monthly_record_limit = 0
+cost_per_call_inr = 0
+cost_per_record_inr = 0
+monthly_budget_inr = 0
+paid_usage_approved = false
+approved_by = ""
+approved_on = ""
+sync_interval_minutes = 0
+
+# ---------------------------------------------------------------- document and text processing
+# All defaults are open-source and run on this server. Nothing is sent to third parties.
+
+[processing.transliteration]
+provider = "indic_local"       # indic_local | none   (Devanagari -> Latin, for matching)
+
+[processing.ocr]
+provider = "tesseract_local"   # tesseract_local | none   (scanned deeds -> text)
+languages = "hin+eng"
+tesseract_path = ""            # empty: find `tesseract` on PATH
+
+[processing.document_text]
+provider = "pypdf_local"       # pypdf_local | none   (text-based PDFs -> text)

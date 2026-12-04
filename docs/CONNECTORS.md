@@ -88,7 +88,7 @@ feeds, its default CSV file, and the access it still needs. All four run on CSV 
 
 ## 4. Configuration
 
-Per source (`SRC` = `DORIS`, `DLRC`, `CERSAI`, `MCA21` or any registered source):
+Sources are configured centrally in `config/integrations.toml`: mode, authorisation reference, limits, costs and approvals. Environment variables override the file. Quotas, cost controls and processing providers are described in [INTEGRATIONS.md](INTEGRATIONS.md). Environment overrides, per source (`SRC` = `DORIS`, `DLRC`, `CERSAI`, `MCA21` or any registered source); each also has a lower-case key in the TOML file:
 
 | Variable | Meaning | Default |
 |---|---|---|
@@ -102,6 +102,12 @@ Per source (`SRC` = `DORIS`, `DLRC`, `CERSAI`, `MCA21` or any registered source)
 | `PC_SRC_API_FIELD_MAP` | JSON mapping source field names to canonical names | none |
 | `PC_SRC_API_PAGE_SIZE` | Records per page | 200 |
 | `PC_SRC_SYNC_INTERVAL_MINUTES` | Background sync interval; 0 means manual only | 0 |
+| `PC_SRC_API_AUTHORIZATION_REF` | The agreement or permission granting API access; **required** for API mode | empty |
+| `PC_SRC_API_REQUESTS_PER_MINUTE` | Rate limit | 30 (CERSAI 10) |
+| `PC_SRC_API_MONTHLY_CALL_LIMIT` / `_RECORD_LIMIT` | Monthly quotas (0 records = no cap; 0 calls = none allowed) | 10000 / 0 |
+| `PC_SRC_API_COST_PER_CALL_INR` / `_COST_PER_RECORD_INR` | Agreed charges; above 0 makes the source paid | 0 |
+| `PC_SRC_API_MONTHLY_BUDGET_INR` | Required for a paid source | 0 |
+| `PC_SRC_API_PAID_USAGE_APPROVED` / `_APPROVED_BY` / `_APPROVED_ON` | Required before any paid call | false / empty |
 
 ### The feed contract the HTTP adapter speaks (v1)
 This is **Property Check's own documented interface**, not any government API:

@@ -174,6 +174,8 @@ def api_source(database, monkeypatch):
     monkeypatch.setenv(f"PC_{name}_CONNECTOR", "api")
     monkeypatch.setenv(f"PC_{name}_API_BASE_URL", "https://feed.example.test")
     monkeypatch.setenv(f"PC_{name}_API_TOKEN", "test-token")
+    monkeypatch.setenv(f"PC_{name}_API_AUTHORIZATION_REF", "TEST-AGREEMENT-1")
+    monkeypatch.setenv(f"PC_{name}_API_REQUESTS_PER_MINUTE", "60000")   # keep tests fast
     state["name"] = name
     yield state
     registry.unregister(name)

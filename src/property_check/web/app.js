@@ -24,11 +24,13 @@ const VIEWS = ["search", "review", "audit", "sources"];
 const STATUS_LABELS = {
   ok: "OK", never_synced: "Never synced", running: "Syncing", failed: "Failed", auth_failed: "Credentials refused",
   schema_changed: "Fields changed: import blocked", disabled: "Disabled", not_configured: "Not configured",
+  quota_exceeded: "Monthly limit reached",
   queued: "Queued", succeeded: "Succeeded", schema_blocked: "Blocked: fields changed", skipped: "Skipped",
 };
 const STATUS_TONE = {
   ok: "ok", succeeded: "ok", running: "info", queued: "info", never_synced: "", disabled: "", skipped: "",
   not_configured: "medium", failed: "high", auth_failed: "high", schema_changed: "high", schema_blocked: "high",
+  quota_exceeded: "medium",
 };
 function fmtWhen(iso) {
   if (!iso) return "–";
@@ -570,7 +572,22 @@ function sourceCard(src) {
   const conn = src.connector || {};
   const run = src.last_run;
   const busy = !!src.active_run;
-  const kind = { csv: "CSV import", api: "API", disabled: "Disabled" }[conn.kind] || conn.kind || "–";
+  const kind = { csv: "CSV import", api: "Authorized API", disabled: "Disabled" }[conn.kind] || conn.kind || "–";
+  const u = src.usage;
+  const inr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  const usageBlock = u ? h("div", { class: "usage" },
+    h("p", { class: "muted" }, `Authorization: ${conn.authorization_ref || "none recorded"} · `
+      + (u.is_paid ? `Paid: ${inr(conn.limits?.cost_per_call_inr)} per call, ${inr(conn.limits?.cost_per_record_inr)} per record`
+        + (conn.limits?.paid_usage_approved ? `, approved by ${conn.limits.approved_by} on ${conn.limits.approved_on}` : ", NOT approved")
+        : "Free")),
+    h("dl", { class: "facts-grid" },
+      h("div", {}, h("dt", {}, `Calls (${u.period})`), h("dd", {}, `${u.calls} / ${u.call_limit}`
+        + (u.calls_pct !== null ? ` · ${u.calls_pct}%` : ""))),
+      h("div", {}, h("dt", {}, "Records"), h("dd", {}, u.record_limit ? `${u.records} / ${u.record_limit}` : `${u.records}`)),
+      h("div", {}, h("dt", {}, "Estimated cost"), h("dd", {}, u.budget_inr ? `${inr(u.estimated_cost_inr)} / ${inr(u.budget_inr)}`
+        : inr(u.estimated_cost_inr))),
+      h("div", {}, h("dt", {}, "Refused calls"), h("dd", {}, `${u.blocked_calls} blocked · ${u.failed_calls} failed`))),
+    u.alerts.length ? h("p", { class: "form-error" }, "Usage warning: " + u.alerts.join("; ") + ".") : null) : null;
   const pending = src.pending_schema;
   const rejBox = h("div");
   return h("article", { class: "card source-card", "aria-label": `${src.source} source` },
@@ -583,6 +600,7 @@ function sourceCard(src) {
       h("div", {}, h("dt", {}, "Last attempt"), h("dd", {}, fmtWhen(src.last_attempt_at))),
       h("div", {}, h("dt", {}, "Data as of"), h("dd", {}, fmtWhen(src.data_as_of))),
       h("div", {}, h("dt", {}, "Records held"), h("dd", {}, src.records.toLocaleString("en-IN")))),
+    usageBlock,
     run ? h("p", { class: "run-line" }, `Last run #${run.run_id} (${run.trigger}): `, statusBadge(run.status),
       ` ${run.processed} processed · ${run.inserted} new · ${run.updated} changed · ${run.unchanged} unchanged · ${run.rejected} rejected`) : null,
     src.config_problem ? h("p", { class: "form-error" }, src.config_problem) : null,
@@ -614,8 +632,20 @@ async function loadSources() {
   try {
     const data = await api("/api/admin/sources");
     const runs = data.recent_runs;
+    const procRows = (data.processing || []).map((pr) => h("tr", {},
+      h("td", {}, { transliteration: "Transliteration", ocr: "OCR (scanned deeds)", document_text: "PDF text" }[pr.kind] || pr.kind),
+      h("td", {}, pr.provider), h("td", {}, pr.data_leaves_server ? h("span", { class: "badge high" }, "External")
+        : h("span", { class: "badge ok" }, "On this server")),
+      h("td", {}, pr.licence || "–"), h("td", {}, pr.cost || "–"),
+      h("td", {}, h("span", { class: `badge ${pr.available ? "ok" : "medium"}` }, pr.available ? "Ready" : "Unavailable"),
+        pr.available ? null : h("span", { class: "muted" }, " " + pr.status))));
     box.replaceChildren(
       h("div", { class: "cards" }, data.sources.map(sourceCard)),
+      h("h2", { class: "section-title" }, "Document and text processing"),
+      h("p", { class: "muted" }, "Open-source tools running on this server. Personal data and deeds are never sent to an external service without an approved privacy review."),
+      h("div", { class: "table-wrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Task", "Provider", "Where it runs", "Licence", "Cost", "Status"].map((c) => h("th", { scope: "col" }, c)))),
+        h("tbody", {}, procRows))),
       h("h2", { class: "section-title" }, "Recent syncs"),
       runs.length ? h("div", { class: "table-wrap" }, h("table", {},
         h("thead", {}, h("tr", {}, ["#", "Source", "Trigger", "Status", "Processed", "New", "Changed", "Rejected", "Finished"].map((c) => h("th", { scope: "col" }, c)))),

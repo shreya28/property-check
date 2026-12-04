@@ -31,8 +31,8 @@ from sqlalchemy.orm import Session
 
 from . import db
 from .connectors import registry
-from .connectors.base import (ConfigError, Connector, ConnectorError, CorruptImportError, SchemaChangeError,
-                              redact)
+from .connectors.base import (ConfigError, Connector, ConnectorError, CorruptImportError, Meter,
+                              SchemaChangeError, redact)
 from .models import SourceRecord, SourceStatus, SyncRejection, SyncRun
 
 log = logging.getLogger("property_check.sync")
@@ -108,7 +108,7 @@ def run_sync(source: str, *, trigger: str = "cli", user_id=None, force: bool = F
              force_kind: str | None = None, connector: Connector | None = None, run_id: int | None = None,
              recompute: bool = True) -> dict:
     spec = registry.get(source)
-    config_error: ConfigError | None = None
+    config_error: ConnectorError | None = None
     kind = ""
 
     with db.session() as s:
@@ -129,9 +129,13 @@ def run_sync(source: str, *, trigger: str = "cli", user_id=None, force: bool = F
                 elif cfg.kind == "api":
                     raise ConfigError(f"{source}: API access is not configured. The source stays disabled "
                                       "until official access is granted and PC_" f"{source}_API_BASE_URL is set.")
-            except ConfigError as e:
+            except ConnectorError as e:   # config, cost approval or anything else: never leave a run stuck
                 config_error, connector = e, None
         kind = connector.kind if connector else kind
+        if (connector is not None and type(getattr(connector, "meter", None)) is Meter
+                and connector.config.limits is not None):
+            from .usage import DbMeter   # every API call is rate-limited, quota-checked and counted
+            connector.meter = DbMeter(source, connector.config.limits)
         s.flush()
         run.connector_kind = st.connector_kind = kind
         st.last_attempt_at, st.last_run_id = _now(), run.id
@@ -417,6 +421,11 @@ def freshness(s: Session) -> dict:
     return out
 
 
+def usage_summary(s: Session, source: str, limits) -> dict:
+    from .usage import summary
+    return summary(s, source, limits)
+
+
 def overview(s: Session) -> dict:
     iso = lambda d: d.isoformat() if d else None  # noqa: E731
     sources = []
@@ -459,6 +468,7 @@ def overview(s: Session) -> dict:
             "active_run": {"run_id": active.id, "status": active.status,
                            "next_attempt_at": iso(active.next_attempt_at), "trigger": active.trigger}
             if active else None,
+            "usage": usage_summary(s, spec.source, cfg.limits) if cfg and cfg.kind == "api" else None,
             "permissions": spec.permissions})
     recent = s.scalars(select(SyncRun).order_by(SyncRun.id.desc()).limit(25)).all()
     return {"sources": sources, "recent_runs": [

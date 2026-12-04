@@ -238,3 +238,5 @@ details[open] summary { margin-bottom: 12px; }
 .section-title { font-size: 1.1rem; margin: 28px 0 10px; }
 .freshness { border-top: 0; padding-top: 0; }
 @media (max-width: 760px) { .facts-grid { grid-template-columns: 1fr 1fr; } }
+.usage { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 8px; }
+.usage p { margin: 0 0 6px; }
