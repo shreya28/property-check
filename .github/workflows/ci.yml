@@ -200,10 +200,15 @@ jobs:
             echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
             echo "PC_BACKUP_KEY=$(docker run --rm property-check:ci property-check backup new-key)"
             echo "PC_METRICS_TOKEN=$(openssl rand -hex 24)"
+            echo "PC_MFA_ENCRYPTION_KEYS=$(docker run --rm property-check:ci property-check security new-mfa-key | tail -1)"
           } > .env
           docker compose up -d --no-build --wait --wait-timeout 180 db
           docker compose run --rm migrate
-          docker compose up -d --no-build --wait --wait-timeout 120 app worker
+          # The worker serves no port and has no healthcheck (it checks in to worker_heartbeats instead), and
+          # `--wait` refuses a service without one: wait on the app, then confirm the worker stayed up.
+          docker compose up -d --no-build app worker
+          docker compose up -d --no-build --no-recreate --wait --wait-timeout 120 app
+          docker compose ps --status running --services | grep -qx worker || { echo "worker is not running"; exit 1; }
           curl -fsS http://127.0.0.1:8000/healthz
           curl -fsS http://127.0.0.1:8000/readyz
           docker compose exec -T app property-check ingest
