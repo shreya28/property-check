@@ -1,0 +1,36 @@
+# TLS reverse proxy (Caddy, Apache-2.0). PC_SITE_ADDRESS decides the certificate:
+# - a real domain (production/staging host): a free, auto-renewed certificate from Let's Encrypt;
+#   plain http is redirected to https.
+# - localhost (local staging test): Caddy's own internal CA (self-signed; browsers will warn).
+# No access log: request URLs can contain search terms (people's names), so they are never logged here.
+{
+	admin off
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
+}
+
+{$PC_SITE_ADDRESS} {
+	encode zstd gzip
+	request_body {
+		max_size 8MB
+	}
+	# Metrics and readiness are for the internal network (scraper, orchestrator), not the internet.
+	@internal path /metrics /readyz
+	respond @internal 404
+	reverse_proxy app:8000 {
+		header_up X-Request-ID {http.request.uuid}
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 60s
+		}
+		health_uri /healthz
+		health_interval 5s
+	}
+	header -Server
+	header -Via
+}

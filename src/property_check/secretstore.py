@@ -20,6 +20,13 @@ KNOWN = {
     "PC_DATABASE_URL": "Database connection (holds the database password)",
     "PC_MFA_ENCRYPTION_KEYS": "Fernet keys that encrypt two-factor secrets (newest first)",
     "PC_ARCHIVE_KEY": "Fernet key for encrypted retention archives",
+    "PC_BACKUP_KEY": "Fernet key for encrypted database backups",
+    "PC_MIGRATION_DATABASE_URL": "Schema-owner connection used only by `migrate` (optional)",
+    "PC_METRICS_TOKEN": "Bearer token for /metrics",
+    "PC_ALERT_WEBHOOK_URL": "Where alerts are sent (optional)",
+    "PC_ERROR_TRACKING_DSN": "Error-tracking DSN, Sentry protocol (optional)",
+    "PC_S3_ACCESS_KEY_ID": "Object storage access key (optional; prefer a platform role)",
+    "PC_S3_SECRET_ACCESS_KEY": "Object storage secret key (optional; prefer a platform role)",
 }
 
 
@@ -32,6 +39,9 @@ def _from_file(path: Path) -> str | None:
 
 def _dotenv(name: str) -> str | None:
     if os.environ.get("PC_SECRETS_NO_DOTENV"):   # the test suite sets this
+        return None
+    from .config import STRICT_ENVIRONMENTS, current_environment
+    if current_environment() in STRICT_ENVIRONMENTS:   # staging/production: never from a local file
         return None
     try:
         from dotenv import dotenv_values

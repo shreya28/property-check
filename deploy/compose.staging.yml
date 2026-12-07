@@ -1,0 +1,85 @@
+# Staging: production-like, synthetic demo data only. Use with the base file:
+#   deploy/deploy.sh staging IMAGE_TAG     (= docker compose -p property-check-staging -f docker-compose.yml \
+#       -f deploy/compose.staging.yml --env-file deploy/staging.env ...)
+# Differences from the base (development) stack:
+# - PC_ENVIRONMENT=staging: strict start-up checks, HTTPS required, JSON logs, .env never read
+# - a TLS proxy (Caddy) is the only published service; the app has no published port
+# - least-privilege database roles: pc_owner (migrations), pc_app (app/worker), pc_backup (pg_dump)
+# - a backup service: encrypted daily backups with retention
+x-staging-env: &staging-env
+  PC_ENVIRONMENT: staging
+  PC_RELEASE: ${PC_RELEASE:?set PC_RELEASE (the image tag being deployed)}
+  PC_DATABASE_URL: postgresql+psycopg://pc_app:${PC_DB_APP_PASSWORD:?}@db/property_check
+  PC_MIGRATION_DATABASE_URL: postgresql+psycopg://pc_owner:${PC_DB_OWNER_PASSWORD:?}@db/property_check
+  PC_MFA_ENCRYPTION_KEYS: ${PC_MFA_ENCRYPTION_KEYS:?}
+  PC_BACKUP_KEY: ${PC_BACKUP_KEY:?}
+  PC_METRICS_TOKEN: ${PC_METRICS_TOKEN:?}
+  PC_ARCHIVE_KEY: ${PC_ARCHIVE_KEY:-}
+  PC_ALERT_WEBHOOK_URL: ${PC_ALERT_WEBHOOK_URL:-}
+  PC_COOKIE_SECURE: "true"
+
+services:
+  db:
+    environment:
+      PC_DB_OWNER_PASSWORD: ${PC_DB_OWNER_PASSWORD:?}
+      PC_DB_APP_PASSWORD: ${PC_DB_APP_PASSWORD:?}
+      PC_DB_BACKUP_PASSWORD: ${PC_DB_BACKUP_PASSWORD:?}
+    volumes:
+      - ./deploy/postgres/initdb:/docker-entrypoint-initdb.d:ro
+
+  migrate:
+    environment: *staging-env
+
+  app:
+    environment: *staging-env
+    ports: !reset []
+    networks:
+      backend: {}
+      edge: {}
+
+  worker:
+    environment: *staging-env
+
+  backup:
+    profiles: !reset []                 # always on outside development
+    environment:
+      <<: *staging-env
+      PC_DATABASE_URL: postgresql+psycopg://pc_backup:${PC_DB_BACKUP_PASSWORD:?}@db/property_check
+
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      PC_SITE_ADDRESS: ${PC_SITE_ADDRESS:-localhost}
+    ports:
+      - "${PC_PROXY_BIND:-127.0.0.1}:${PC_HTTPS_PORT:-8443}:443"
+      - "${PC_PROXY_BIND:-127.0.0.1}:${PC_HTTP_PORT:-8080}:80"
+    volumes:
+      - ./deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      app: {condition: service_healthy}
+    networks:
+      edge:
+        ipv4_address: 10.231.0.10       # = PC_TRUSTED_PROXIES: the only source of trusted X-Forwarded-* headers
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 128m}
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+    restart: unless-stopped
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 10.231.0.0/24
+
+volumes:
+  caddy_data:
+  caddy_config:

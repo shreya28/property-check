@@ -18,6 +18,11 @@ TEST_URL = os.environ.get("PC_TEST_DATABASE_URL", "postgresql+psycopg://localhos
 PASSWORD = "correct horse battery staple"
 
 os.environ["PC_DATABASE_URL"] = TEST_URL
+os.environ["PC_ENVIRONMENT"] = "testing"
+os.environ["PC_BACKUP_DIR"] = str(ROOT / "backups-test")
+for _k in ("PC_BACKUP_KEY", "PC_METRICS_TOKEN", "PC_ALERT_WEBHOOK_URL", "PC_ERROR_TRACKING_DSN",
+           "PC_MIGRATION_DATABASE_URL", "PC_PRODUCTION_APPROVAL_REF"):
+    os.environ.pop(_k, None)
 os.environ["PC_COOKIE_SECURE"] = "false"   # TestClient talks plain http
 os.environ["PC_DATA_DIR"] = str(DATA)
 os.environ["PC_SECRETS_NO_DOTENV"] = "1"   # never pick up a developer's .env secrets

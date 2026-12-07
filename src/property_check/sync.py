@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from . import db
+from .config import get_settings
 from .connectors import registry
 from .connectors.base import (ConfigError, Connector, ConnectorError, CorruptImportError, Meter,
                               SchemaChangeError, redact)
@@ -404,19 +405,40 @@ def work_once() -> dict | None:
         if run is None:
             return None
         rid, source, trigger, force, user = run.id, run.source, run.trigger, run.force, run.requested_by
-    return run_sync(source, run_id=rid, trigger=trigger, force=force, user_id=user)
+    from .observability import JOB_DURATION, JOBS
+    t0 = time.monotonic()
+    result = run_sync(source, run_id=rid, trigger=trigger, force=force, user_id=user)
+    JOBS.labels(source, str(result.get("status", "unknown"))).inc()
+    JOB_DURATION.labels(source).observe(time.monotonic() - t0)
+    return result
 
 
-def worker(poll_seconds: float = 5.0, once: bool = False) -> None:
-    """Process queued and scheduled syncs. once=True drains what is due now, then returns."""
+def worker(poll_seconds: float | None = None, once: bool = False, stop=lambda: False) -> None:
+    """Process queued and scheduled syncs. once=True drains what is due now, then returns.
+    Checks in (worker_heartbeats) every loop and evaluates alerts every PC_ALERT_CHECK_MINUTES."""
+    from . import ops
+    poll = poll_seconds if poll_seconds is not None else get_settings().worker_poll_seconds
+    name = ops.worker_name("sync-worker")
+    alerts = ops.AlertTimer()
     with db.session() as s:
         recover_abandoned(s)
-    while True:
-        result = work_once()
+    while not stop():
+        try:
+            result = work_once()
+        except Exception:   # one bad job must not kill the worker
+            log.exception("sync worker: job failed unexpectedly")
+            result = {"status": "failed"}
+        try:
+            ops.heartbeat(name, "sync-worker",
+                          job_ok=None if result is None else result.get("status") in ("succeeded", "skipped"))
+        except Exception as e:
+            log.error("sync worker: heartbeat failed (%s)", type(e).__name__)
+        if not once:
+            alerts.tick()
         if result is None:
             if once:
                 return
-            time.sleep(poll_seconds)
+            time.sleep(poll)
 
 
 # ---------------------------------------------------------------- read models

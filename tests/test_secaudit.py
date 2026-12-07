@@ -50,6 +50,11 @@ def test_safe_production_settings_have_no_high_findings(monkeypatch, tmp_path):
     monkeypatch.setattr(s, "environment", "production")
     monkeypatch.setattr(s, "cookie_secure", True)
     monkeypatch.setattr(s, "cors_origins", "")
+    monkeypatch.setattr(s, "require_https", True)
+    monkeypatch.setattr(s, "production_approval_ref", "SYNTHETIC-APPROVAL-1")
+    monkeypatch.setattr(s, "data_dir", "/srv/authorised-sources")
+    monkeypatch.setenv("PC_BACKUP_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("PC_METRICS_TOKEN", "synthetic-metrics-token-123")
     monkeypatch.chdir(tmp_path)      # no .env / dev account files here
     monkeypatch.setenv("PC_SSO_CONFIG", str(tmp_path / "missing.toml"))
     assert not [f for f in secaudit.config_findings(s) if f.severity == secaudit.HIGH]

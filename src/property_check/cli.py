@@ -1,7 +1,14 @@
 """
 Command line.
 
-  property-check migrate                         apply database migrations
+  property-check migrate [--check]               apply database migrations (--check: exit 3 if any are pending)
+  property-check check-config                    validate settings for this PC_ENVIRONMENT (exit 1 if unsafe)
+  property-check status [--json]                 readiness, workers, sources, sync jobs, backups, alerts
+  property-check alerts check                    evaluate alert conditions now and notify (the worker also does this)
+  property-check backup new-key                  print a new key for PC_BACKUP_KEY
+  property-check backup create [--label L]       encrypted pg_dump into PC_BACKUP_DIR
+  property-check backup list | prune [--dry-run] | verify [FILE] | schedule
+  property-check backup restore FILE --target-env VAR   restore into the EMPTY database whose URL is in $VAR
   property-check ingest [--dir DIR] [--force]    import CSV files for every source, then rebuild
   property-check sync [SOURCE ...] [--force]     sync sources through their configured connectors, now
   property-check worker [--once] [--poll S]      run queued and scheduled syncs in the background
@@ -84,7 +91,30 @@ def _print_outcome(o: dict) -> None:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="property-check")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("migrate")
+    p_mig = sub.add_parser("migrate")
+    p_mig.add_argument("--check", action="store_true", help="only report whether migrations are pending")
+    sub.add_parser("check-config")
+    p_st = sub.add_parser("status")
+    p_st.add_argument("--json", action="store_true")
+    p_al = sub.add_parser("alerts")
+    p_al.add_argument("acmd", choices=["check"])
+    p_bk = sub.add_parser("backup", help="encrypted database backups")
+    bsub = p_bk.add_subparsers(dest="bcmd", required=True)
+    bsub.add_parser("new-key")
+    p_bc = bsub.add_parser("create")
+    p_bc.add_argument("--label", default="manual")
+    p_bc.add_argument("--unencrypted", action="store_true", help="development only")
+    bsub.add_parser("list")
+    p_bp = bsub.add_parser("prune")
+    p_bp.add_argument("--dry-run", action="store_true")
+    p_bv = bsub.add_parser("verify", help="restore into a throwaway database and check it")
+    p_bv.add_argument("file", nargs="?")
+    p_br = bsub.add_parser("restore", help="restore into an empty database")
+    p_br.add_argument("file")
+    p_br.add_argument("--target-env", required=True,
+                      help="name of the environment variable holding the target database URL "
+                           "(so its password never appears on a command line)")
+    bsub.add_parser("schedule", help="run daily backups until stopped")
     p_ing = sub.add_parser("ingest")
     p_ing.add_argument("--dir")
     p_ing.add_argument("--force", action="store_true", help="re-read files even if unchanged")
@@ -93,7 +123,7 @@ def main(argv: list[str] | None = None) -> None:
     p_sync.add_argument("--force", action="store_true", help="ignore stored cursors and re-read everything")
     p_wrk = sub.add_parser("worker")
     p_wrk.add_argument("--once", action="store_true", help="drain due work, then exit")
-    p_wrk.add_argument("--poll", type=float, default=5.0)
+    p_wrk.add_argument("--poll", type=float, default=None, help="seconds (default PC_WORKER_POLL_SECONDS)")
     sub.add_parser("sources")
     sub.add_parser("integrations")
     p_use = sub.add_parser("usage")
@@ -172,8 +202,32 @@ def main(argv: list[str] | None = None) -> None:
     from .config import get_settings
 
     if args.cmd == "migrate":
+        if args.check:
+            current, head = migration_state()
+            print(f"Database at {current or 'nothing'}; code expects {head}.")
+            sys.exit(0 if current == head else 3)
         migrate()
         print("Database is up to date.")
+    elif args.cmd == "check-config":
+        from . import secaudit
+        s = get_settings()   # invalid settings raise here with a clear message
+        findings = secaudit.config_findings(s)
+        high = [x for x in findings if x.severity == secaudit.HIGH]
+        print(f"Environment {s.environment} (release {s.release}): settings are valid.")
+        print(secaudit.report([x for x in findings if x.severity in (secaudit.HIGH, secaudit.MEDIUM)]))
+        sys.exit(1 if high and s.strict else 0)
+    elif args.cmd == "status":
+        from . import ops
+        print(ops.json_status() if args.json else ops.status_report())
+    elif args.cmd == "alerts":
+        from . import ops
+        _setup_logging()
+        events = ops.check_alerts()
+        print(f"{len(events)} alert change(s)." if events else "No alert changes.")
+        for e in events:
+            print(f"  {e['state']}: {e['key']}" + (f" ({e['severity']}): {e['message']}" if e["state"] == "firing" else ""))
+    elif args.cmd == "backup":
+        _backup_cmd(args)
     elif args.cmd == "ingest":
         from .pipeline import ingest
         with db.session() as s:
@@ -201,8 +255,9 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "worker":
         import logging
         from .sync import worker
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        worker(poll_seconds=args.poll, once=args.once)
+        _setup_logging()
+        stop = _stop_on_sigterm()
+        worker(poll_seconds=args.poll, once=args.once, stop=stop)
     elif args.cmd == "sources":
         from .sync import overview
         with db.session() as s:
@@ -388,23 +443,101 @@ def main(argv: list[str] | None = None) -> None:
 
         import uvicorn
 
-        from . import logsafe, secaudit
+        from . import observability, secaudit
         from .api import create_app
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        logsafe.install()
-        secaudit.check_startup(logging.getLogger("property_check"))   # production refuses unsafe settings
+        _setup_logging()
+        secaudit.check_startup(logging.getLogger("property_check"))   # staging/production refuse unsafe settings
+        observability.init_error_tracking(get_settings())
         if args.with_worker:
             import threading
             from .sync import worker
             threading.Thread(target=worker, name="sync-worker", daemon=True).start()
         config = uvicorn.Config(create_app(), host=args.host, port=args.port, proxy_headers=True,
                                 forwarded_allow_ips=get_settings().trusted_proxies, server_header=False,
-                                limit_concurrency=200, timeout_keep_alive=5, h11_max_incomplete_event_size=16384)
+                                date_header=False, access_log=False, log_config=None,
+                                limit_concurrency=200, timeout_keep_alive=5, timeout_graceful_shutdown=20,
+                                h11_max_incomplete_event_size=16384)
         server = uvicorn.Server(config)
-        config.load()           # sets up uvicorn's loggers, so the filters below attach to its handlers
+        config.load()
+        _setup_logging()        # after uvicorn's set-up, so its loggers go through our handler and redaction
         logging.getLogger("uvicorn.access").addFilter(StripQueryFilter())
-        logsafe.install()
         server.run()
+
+
+def _setup_logging() -> None:
+    from . import logsafe, observability
+    from .config import get_settings
+    observability.configure_logging(get_settings())
+    logsafe.install()
+
+
+def _stop_on_sigterm():
+    """Graceful stop: finish the current job, then exit (docker stop / Kubernetes send SIGTERM)."""
+    import signal
+    flag = {"stop": False}
+
+    def handler(signum, frame):
+        flag["stop"] = True
+    signal.signal(signal.SIGTERM, handler)
+    signal.signal(signal.SIGINT, handler)
+    return lambda: flag["stop"]
+
+
+def migration_state() -> tuple[str | None, str | None]:
+    from sqlalchemy import create_engine, text
+
+    from . import secretstore
+    from .config import get_settings
+    url = secretstore.get("PC_MIGRATION_DATABASE_URL") or get_settings().database_url
+    e = create_engine(url)
+    try:
+        with e.connect() as c:
+            exists = c.execute(text("SELECT to_regclass('alembic_version')")).scalar()
+            current = c.execute(text("SELECT version_num FROM alembic_version")).scalar() if exists else None
+    finally:
+        e.dispose()
+    return current, latest_revision()
+
+
+def _backup_cmd(args) -> None:
+    import os
+
+    from . import backup
+    if args.bcmd == "new-key":   # needs no settings or database
+        print(backup.new_key())
+        return
+    _setup_logging()
+    try:
+        if args.bcmd == "create":
+            m = backup.create(args.label, allow_unencrypted=args.unencrypted)
+            print(f"Created {m['file']} ({m['size_bytes']:,} bytes, migration {m['migration']}, "
+                  f"{'encrypted' if m['encrypted'] else 'NOT encrypted'}, {m['seconds']} s).")
+        elif args.bcmd == "list":
+            items = backup.list_backups()
+            if not items:
+                print("No backups.")
+            for b in items:
+                print(f"{b['file']}  {b['created_at'][:19]}Z  {b['size_bytes']:>12,} B  migration {b['migration']}  "
+                      f"{'encrypted' if b['encrypted'] else 'plain'}")
+        elif args.bcmd == "prune":
+            removed = backup.prune(dry_run=args.dry_run)
+            print(("Would remove: " if args.dry_run else "Removed: ") + (", ".join(removed) or "nothing"))
+        elif args.bcmd == "verify":
+            r = backup.verify(args.file)
+            print(f"OK: {r['file']} restored into a scratch database in {r['seconds']} s; migration {r['migration']}, "
+                  f"protective triggers present, rows: " + ", ".join(f"{k} {v}" for k, v in r["rows"].items()))
+        elif args.bcmd == "restore":
+            target = os.environ.get(args.target_env, "")
+            if not target:
+                sys.exit(f"${args.target_env} is empty: put the target database URL there.")
+            r = backup.restore(args.file, target)
+            print(f"Restored in {r['seconds']} s; migration {r['migration']}; rows: "
+                  + ", ".join(f"{k} {v}" for k, v in r["rows"].items())
+                  + ". Check it, then point PC_DATABASE_URL at it (docs/DEPLOYMENT.md).")
+        elif args.bcmd == "schedule":
+            backup.schedule(stop=_stop_on_sigterm())
+    except backup.BackupError as e:
+        sys.exit(f"Backup error: {e}")
 
 
 def latest_revision() -> str | None:

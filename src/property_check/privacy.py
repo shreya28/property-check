@@ -222,8 +222,9 @@ def add_document(session, user, req, filename: str, content_b64: str, request=No
         raise PrivacyError("PDFs with scripts, embedded files or forms aren't accepted. Print to PDF and try again.",
                            415)
     name = re.sub(r"[^A-Za-z0-9._ -]", "_", (filename or "document").strip())[:100] or "document"
+    from . import docstore
     doc = UploadedDocument(request_id=req.id, uploaded_by=user.id, filename=name, content_type=ctype,
-                           size=len(data), sha256=hashlib.sha256(data).hexdigest(), content=data)
+                           size=len(data), sha256=hashlib.sha256(data).hexdigest(), **docstore.put(data, ctype))
     session.add(doc)
     session.flush()
     _event(session, req, user, "document_added", f"Added {name} ({len(data):,} bytes).")

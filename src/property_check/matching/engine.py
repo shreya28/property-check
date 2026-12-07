@@ -21,7 +21,6 @@ layer lives in property_check.pipeline.
 """
 import csv
 import re
-import sys
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, timedelta

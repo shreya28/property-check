@@ -4,8 +4,9 @@ Security configuration checks, shared by start-up and `property-check security-a
 Findings say what is wrong and how to fix it. They never contain a secret's value: secrets are
 reported only as present/absent/malformed and where they come from (env, file, secrets dir).
 
-At start-up (check_startup) a production deployment (PC_ENVIRONMENT=production) refuses to start
-with any HIGH finding; development only logs them.
+At start-up (check_startup) staging and production (PC_ENVIRONMENT=staging|production) refuse to
+start with any HIGH finding; development and testing only log them. Production additionally refuses
+to start until PC_PRODUCTION_APPROVAL_REF records the infrastructure and legal approvals.
 """
 import json
 import os
@@ -50,11 +51,40 @@ def _ver(v: str) -> tuple:
 def config_findings(s: Settings | None = None) -> list[Finding]:
     s = s or get_settings()
     f: list[Finding] = []
-    prod = s.production
+    prod = s.strict          # staging and production get production-grade checks
     add = f.append
     if not prod:
-        add(Finding(INFO, "environment", "Running in development mode: unsafe settings only produce warnings.",
-                    "Set PC_ENVIRONMENT=production in any deployed environment."))
+        add(Finding(INFO, "environment", f"Running in {s.environment} mode: unsafe settings only produce warnings.",
+                    "Set PC_ENVIRONMENT=staging or production in any deployed environment."))
+    if s.production and not s.production_approval_ref.strip():
+        add(Finding(HIGH, "environment", "Production is not approved: PC_PRODUCTION_APPROVAL_REF is empty.",
+                    "Production stays disabled until infrastructure and legal approvals exist; then record their "
+                    "reference (docs/DEPLOYMENT.md)."))
+    if s.production and "demo" in Path(s.data_dir).parts:
+        add(Finding(HIGH, "data", "Production points at the synthetic demo dataset (PC_DATA_DIR).",
+                    "Production must only load authorised source data."))
+    if prod and not s.require_https:
+        add(Finding(HIGH, "transport", "PC_REQUIRE_HTTPS is off: plain-http requests are served.",
+                    "Set PC_REQUIRE_HTTPS=true and terminate TLS at the proxy."))
+    if prod and s.log_level == "DEBUG":
+        add(Finding(MEDIUM, "logging", "PC_LOG_LEVEL is DEBUG.", "Use INFO in staging and production."))
+    if prod and s.metrics_enabled and not secretstore.source("PC_METRICS_TOKEN"):
+        add(Finding(MEDIUM, "monitoring", "PC_METRICS_TOKEN is not set, so /metrics is switched off.",
+                    "Set a long random token in the secrets manager and give it to the metrics scraper."))
+    if prod and not secretstore.source("PC_ALERT_WEBHOOK_URL"):
+        add(Finding(LOW, "monitoring", "PC_ALERT_WEBHOOK_URL is not set: alerts are only written to the logs.",
+                    "Point it at the team's chat or paging webhook."))
+    if secretstore.source("PC_BACKUP_KEY"):
+        from . import backup
+        try:
+            backup._fernet()
+        except backup.BackupError:
+            add(Finding(HIGH, "secrets", "PC_BACKUP_KEY is malformed.",
+                        "Generate one with `property-check backup new-key`."))
+    elif prod:
+        add(Finding(HIGH, "backups", "PC_BACKUP_KEY is not set, so backups can't be made (they must be encrypted).",
+                    "Generate one with `property-check backup new-key` and store it in the secrets manager, "
+                    "and a copy offline: without it, backups can't be restored."))
     if not s.cookie_secure:
         add(Finding(HIGH if prod else MEDIUM, "cookies", "Session cookies are sent over plain HTTP "
                     "(PC_COOKIE_SECURE=false).", "Serve over HTTPS and set PC_COOKIE_SECURE=true."))
@@ -272,8 +302,8 @@ def check_startup(log) -> None:
     for x in findings:
         if x.severity in (HIGH, MEDIUM):
             log.warning("security config: [%s] %s: %s", x.severity, x.area, x.message)
-    if high and get_settings().production:
-        raise SystemExit("Refusing to start in production with unsafe security settings:\n"
+    if high and get_settings().strict:
+        raise SystemExit(f"Refusing to start in {get_settings().environment} with unsafe settings:\n"
                          + "\n".join(f"- {x.area}: {x.message} ({x.fix})" for x in high)
                          + "\nRun `property-check security-audit` for details.")
     if os.environ.get("PC_SECRETS_DIR") and not Path(os.environ["PC_SECRETS_DIR"]).is_dir():

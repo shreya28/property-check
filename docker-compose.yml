@@ -1,61 +1,141 @@
-# Local stack: PostgreSQL + the app. Put POSTGRES_PASSWORD in the .env next to this file
-# (gitignored; never commit it). PC_HOST_PORT picks the port on this machine (default 8000).
+# Property Check, local stack (development by default). Staging and production add an override:
+#   deploy/deploy.sh staging IMAGE_TAG     (= docker compose -p property-check-staging -f docker-compose.yml \
+#       -f deploy/compose.staging.yml --env-file deploy/staging.env ...)
+# (docs/DEPLOYMENT.md). Secrets come from .env (gitignored, local only) or the deployment's environment;
+# none are in this file or in the image.
+#
+# Containers: db (PostgreSQL 17, internal network only, never published), migrate (one-off; applies
+# migrations before the app or worker start), app (web), worker (background syncs and alerts),
+# backup (scheduled encrypted backups; opt-in in development).
+name: property-check
+
+x-app: &app
+  build:
+    context: .
+    args:
+      RELEASE: ${PC_RELEASE:-local}
+  image: ${PC_IMAGE:-property-check:local}
+  init: true
+  read_only: true                       # only the volumes below and /tmp are writable
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: &logging
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+  environment: &app-env
+    PC_ENVIRONMENT: ${PC_ENVIRONMENT:-development}
+    PC_RELEASE: ${PC_RELEASE:-local}
+    PC_DATABASE_URL: postgresql+psycopg://property_check:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db/property_check
+    # Fernet keys from `property-check security new-mfa-key` / `backup new-key` / `privacy archive-key`.
+    # In a real deployment these come from a secrets manager (or *_FILE / PC_SECRETS_DIR; docs/SECURITY.md).
+    PC_MFA_ENCRYPTION_KEYS: ${PC_MFA_ENCRYPTION_KEYS:-}
+    PC_ARCHIVE_KEY: ${PC_ARCHIVE_KEY:-}
+    PC_BACKUP_KEY: ${PC_BACKUP_KEY:-}
+    PC_METRICS_TOKEN: ${PC_METRICS_TOKEN:-}
+    PC_ALERT_WEBHOOK_URL: ${PC_ALERT_WEBHOOK_URL:-}
+    PC_COOKIE_SECURE: ${PC_COOKIE_SECURE:-false}   # local http only; staging/production profiles force true
+  networks: [backend]
+
 services:
   db:
-    image: postgres:16
+    image: postgres:17
     environment:
       POSTGRES_DB: property_check
       POSTGRES_USER: property_check
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
+    # Sized for a small host; see docs/DEPLOYMENT.md before changing max_connections or memory.
+    command: >
+      postgres -c max_connections=100 -c shared_buffers=256MB -c effective_cache_size=768MB
+      -c work_mem=8MB -c maintenance_work_mem=64MB -c wal_level=replica -c max_wal_size=1GB
+      -c checkpoint_completion_target=0.9 -c log_min_duration_statement=1000
+      -c log_lock_waits=on -c idle_in_transaction_session_timeout=300000
+      -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=top
+    shm_size: 256m
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata17:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U property_check"]
+      test: ["CMD-SHELL", "pg_isready -U property_check -d property_check"]
       interval: 5s
-      retries: 10
-
-  app:
-    build: .
-    depends_on:
-      db:
-        condition: service_healthy
-    environment:
-      PC_DATABASE_URL: postgresql+psycopg://property_check:${POSTGRES_PASSWORD}@db/property_check
-      PC_COOKIE_SECURE: "false"   # local http only; put TLS in front and set true anywhere else
-      # Key for encrypted retention archives: from a secrets manager, never committed.
-      # Generate with `property-check privacy archive-key`. Without it, archive_* rules refuse to run.
-      PC_ARCHIVE_KEY: ${PC_ARCHIVE_KEY:-}
-      # Keys that encrypt two-factor secrets (newest first, comma-separated): from a secrets manager.
-      # Generate with `property-check security new-mfa-key`. Officials and admins can't sign in without it.
-      # Any secret can also come from a file instead: PC_MFA_ENCRYPTION_KEYS_FILE=/run/secrets/... (see docs/SECURITY.md).
-      PC_MFA_ENCRYPTION_KEYS: ${PC_MFA_ENCRYPTION_KEYS:-}
-      # development: unsafe settings only warn. production: the app refuses to start with HIGH audit findings.
-      PC_ENVIRONMENT: ${PC_ENVIRONMENT:-development}
-    volumes:
-      - archives:/app/archives
-    ports:
-      - "127.0.0.1:${PC_HOST_PORT:-8000}:8000"
-
-  # Runs queued, retried and scheduled source syncs, so syncs never block web requests.
-  # Starts after the app is healthy, i.e. after the app has applied migrations.
-  worker:
-    build: .
-    command: ["property-check", "worker"]
-    depends_on:
-      app:
-        condition: service_healthy
-    environment:
-      PC_DATABASE_URL: postgresql+psycopg://property_check:${POSTGRES_PASSWORD}@db/property_check
-      PC_ENVIRONMENT: ${PC_ENVIRONMENT:-development}
-      # Source connector settings (see docs/CONNECTORS.md), e.g.:
-      # PC_DORIS_SYNC_INTERVAL_MINUTES: "60"
-      # PC_DORIS_CONNECTOR: api
-      # PC_DORIS_API_BASE_URL: https://...      only once official access exists
-      # PC_DORIS_API_TOKEN: ${PC_DORIS_API_TOKEN}   from a secrets manager, never committed
-    healthcheck:
-      disable: true
+      timeout: 3s
+      retries: 20
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1g}
+    logging: *logging
+    networks: [backend]                 # no ports: reachable only from the containers below
     restart: unless-stopped
 
+  migrate:
+    <<: *app
+    command: ["property-check", "migrate"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256m, pids: 256}
+
+  app:
+    <<: *app
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    volumes:
+      - archives:/app/archives
+      - backups:/app/backups:ro          # read-only: only to report the newest backup's age
+    ports:
+      - "127.0.0.1:${PC_HOST_PORT:-8000}:8000"   # loopback only; staging/production put the TLS proxy in front
+    networks: [backend, edge]
+    stop_grace_period: 25s
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512m, pids: 256}
+    restart: unless-stopped
+
+  # Runs queued, retried and scheduled source syncs, checks in every few seconds, and evaluates alerts.
+  worker:
+    <<: *app
+    command: ["property-check", "worker"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    volumes:
+      - backups:/app/backups:ro
+    networks: [backend, edge]           # edge: outbound access for API connectors, once authorised
+    healthcheck:
+      disable: true
+    stop_grace_period: 60s              # lets a running sync finish
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512m, pids: 256}
+    restart: unless-stopped
+
+  # Encrypted scheduled backups (daily at PC_BACKUP_HOUR_UTC, with retention). Off in development unless
+  # asked for (`docker compose --profile backup up -d`, needs PC_BACKUP_KEY); always on in staging/production.
+  # One-off: `docker compose run --rm backup property-check backup create`.
+  backup:
+    <<: *app
+    profiles: [backup]
+    command: ["property-check", "backup", "schedule"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    volumes:
+      - backups:/app/backups
+    healthcheck:
+      disable: true
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256m, pids: 256}
+    restart: unless-stopped
+
+networks:
+  backend:
+    internal: true                      # no route to the outside world; the database lives here
+  edge: {}
+
 volumes:
-  pgdata:
+  pgdata17:                             # PostgreSQL 17 data (the old pgdata volume held PostgreSQL 16)
   archives:
+  backups:

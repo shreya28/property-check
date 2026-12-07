@@ -6,3 +6,17 @@
 .pytest_cache/
 **/__pycache__/
 *.egg-info/
+backups/
+backups-test/
+archives/
+reports/
+tests/
+tools/
+docs/
+deploy/
+.github/
+.claude/
+*.dump
+*.dump.enc
+*.md
+!data/**/*.md

@@ -148,6 +148,22 @@ Sections 2.1 to 2.3 describe milestone 1. Since then:
   - **`property-check security-audit`:** configuration, dependencies (pip-audit) and database checks; never prints secret values.
   - **Tests:** 327 pass (242 earlier plus 85 new). pip-audit found no known vulnerabilities in the installed packages (4 December 2026).
   - **Not externally reviewed:** no penetration test yet. Alerts aren't sent anywhere. First-time two-factor enrolment relies on the password alone (see `docs/SECURITY.md`).
+- **Production hosting and DevOps (Milestone 5):** see `docs/DEPLOYMENT.md`.
+  - **Environments:** development, testing, staging and production profiles (committed, no secrets). Settings are validated at start-up. Staging and production never read `.env`, require HTTPS and refuse to start with unsafe settings. Production also needs an approval reference and refuses demo data.
+  - **Containers:** a hardened multi-stage image (non-root, read-only, no secrets). Compose services:
+    - PostgreSQL 17 on an internal network, never published;
+    - a one-off migration container;
+    - app, worker and scheduled-backup containers;
+    - a Caddy TLS proxy for staging and production.
+    Least-privilege database roles: schema owner, app and backup.
+  - **Database:** connection pooling with timeouts, PgBouncer support, slow-statement metrics. Migrations take an advisory lock and are expand-only, so an older release runs on a newer schema.
+  - **Backups:** encrypted, checksummed `pg_dump` backups, run daily with retention. `verify` restores into a scratch database. `restore` works only into an empty one. PITR is documented, through managed PostgreSQL or pgBackRest/WAL-G.
+  - **Deployments:** `deploy/deploy.sh` (lock, preflight, backup, migrate, switch, verify, automatic rollback) and `deploy/rollback.sh` (previous release, or a full restore that keeps the old database).
+  - **Monitoring:** JSON logs with route templates and no personal data, `/healthz`, `/readyz`, token-protected Prometheus `/metrics`, worker heartbeats, de-duplicated alerts to a webhook, optional scrubbed error tracking.
+  - **CI/CD:** GitHub Actions. Every pull request runs lint, tests, migration checks, a dependency audit, a secret scan, the image build, a Trivy scan and a Compose smoke test. On `main`, image publishing and staging deployment are behind repository variables. Production deployment is manual, needs reviewers and is disabled.
+  - **Benchmark:** `tools/benchmark.py`, a reproducible run on synthetic data. Results on a development laptop are in `docs/DEPLOYMENT.md`; they are not production capacity.
+  - **Tests:** 358 pass (327 earlier plus 31 new). Staging was deployed, updated, deliberately broken (rolled back automatically) and restored from backup on the development machine. GitHub Actions has not run yet: it needs a push.
+  - **No infrastructure exists yet:** no hosting account, domain, managed database, secrets manager or monitoring service (list in `docs/DEPLOYMENT.md`).
 
 ## 3. What has to be improved to become a live, useful product
 
@@ -158,8 +174,8 @@ Ordered by what blocks real users first.
    - Unknowns to confirm: whether each portal offers an API, how CERSAI's paid search would work at volume, and whether the public MCA21 index exposes property details.
 2. **Validation on real records.** The 100% accuracy is on data we generated, so it proves little. The evaluation framework, answer-key format and versioned thresholds now exist (`docs/MATCHING.md`). What's missing is an authorised, anonymised real sample labelled in the same format. Then measure, tune with `matching diff` and `activate`, and gate releases on `evaluate --min-precision`. Never auto-link without measured precision.
 3. **Legal and compliance.** The privacy controls now exist (Milestone 3, `docs/PRIVACY.md`), but their settings are placeholders: legal basis per activity, retention periods, notice text, response and breach timelines, grievance officer appointment, identity verification for requests, and data processing agreements all need counsel (full list in `docs/PRIVACY.md`). The terms must say the report is not legal title verification. Decide who may search whom: should a citizen be able to search any person's name, or only a property? Secure the Revenue Department's agreement on use.
-4. **Production security.** Two-factor, session controls, rate limiting, secrets loading and dependency scanning are built (Milestone 4, `docs/SECURITY.md`). Still needed: HTTPS in front of the app, real identity-provider details for government and bank SSO, a secrets manager in the hosting environment, alert delivery for security events, bot protection at the edge, and a third-party penetration test.
-5. **Hosting.** A managed PostgreSQL with backups and tested point-in-time restore, an environment in India (data residency to confirm), staging and production separation, CI/CD with tests on every change, and monitoring and alerting with error tracking.
+4. **Production security.** Two-factor, session controls, rate limiting, secrets loading and dependency scanning are built (Milestone 4, `docs/SECURITY.md`), and a TLS proxy with HTTPS enforcement exists for staging and production (Milestone 5). Still needed: a real domain and certificate, real identity-provider details for government and bank SSO, a secrets manager in the hosting environment, alert delivery for security events, bot protection at the edge, and a third-party penetration test.
+5. **Hosting.** The deployment tooling, environment separation, backups, CI/CD and monitoring hooks are built (Milestone 5, `docs/DEPLOYMENT.md`). Still needed: a hosting account and environment in India (data residency to confirm), managed PostgreSQL with tested point-in-time restore, off-host backup storage, a secrets manager, a monitoring stack with an alert destination, and the production approvals.
 
 ### P1: needed for real scale and usefulness
 6. **Scale.** Today every review decision rebuilds the whole database. Change to incremental recompute per affected property, a background job queue, and a search index such as OpenSearch for millions of records. Load-test.
