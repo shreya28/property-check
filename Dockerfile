@@ -23,15 +23,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_
 
 # Tesseract OCR (Apache-2.0) with Hindi and English, so scanned deeds are read on this server and never
 # sent to a third-party OCR service. postgresql-client (pg_dump/pg_restore, major version 17) for backups.
+# `apt-get upgrade` picks up Debian security fixes published after the base image was built.
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-hin tesseract-ocr-eng postgresql-client \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --no-create-home --home-dir /app --shell /usr/sbin/nologin app
 
 WORKDIR /app
 COPY --from=build /wheels /wheels
+# pip is removed once the wheels are installed: nothing installs packages at run time, and pip's vendored
+# copies of urllib3, msgpack and setuptools are otherwise flagged by the image scan. ensurepip's bundled
+# wheel goes too, so `python -m ensurepip` cannot bring it back.
 RUN pip install --no-index --find-links /wheels property-check \
  && rm -rf /wheels \
+ && pip uninstall -y pip \
+ && rm -rf /usr/local/lib/python3.13/ensurepip/_bundled \
  && python -m compileall -q "$(python -c 'import property_check, os; print(os.path.dirname(property_check.__file__))')"
 COPY alembic.ini ./
 COPY migrations ./migrations
